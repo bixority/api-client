@@ -47,12 +47,8 @@ impl HttpResponse {
     /// Returns an error if the body cannot be read, the response was already consumed,
     /// or fails to deserialize into `T`.
     pub async fn json<T: DeserializeOwned>(self) -> Result<T, APIClientError> {
-        let Self {
-            inner,
-            permit: _permit,
-            ..
-        } = self;
-        inner.json::<T>().await.map_err(APIClientError::from)
+        let _permit = self.permit;
+        self.inner.json::<T>().await.map_err(APIClientError::from)
     }
 
     /// Consume the response, returning the body as UTF-8 text.
@@ -62,12 +58,8 @@ impl HttpResponse {
     /// Returns an error if the body cannot be read, the response was already consumed,
     /// or is not valid UTF-8.
     pub async fn text(self) -> Result<String, APIClientError> {
-        let Self {
-            inner,
-            permit: _permit,
-            ..
-        } = self;
-        inner.text().await.map_err(APIClientError::from)
+        let _permit = self.permit;
+        self.inner.text().await.map_err(APIClientError::from)
     }
 
     /// Consume the response, returning the body as bytes.
@@ -76,12 +68,8 @@ impl HttpResponse {
     ///
     /// Returns an error if the body cannot be read or the response was already consumed.
     pub async fn bytes(self) -> Result<Bytes, APIClientError> {
-        let Self {
-            inner,
-            permit: _permit,
-            ..
-        } = self;
-        inner.bytes().await.map_err(APIClientError::from)
+        let _permit = self.permit;
+        self.inner.bytes().await.map_err(APIClientError::from)
     }
 
     /// Consume the response, returning the body as a stream of bytes.

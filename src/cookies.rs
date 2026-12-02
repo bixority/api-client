@@ -1,6 +1,6 @@
 use reqwest::cookie::{CookieStore, Jar};
 use reqwest::header::HeaderValue;
-use std::sync::{Arc, RwLock};
+use std::sync::{PoisonError, RwLock, RwLockReadGuard};
 use url::Url;
 
 /// Cookie store shared between the `reqwest` client and the audit layer.
@@ -9,7 +9,7 @@ use url::Url;
 /// replaced when callers ask to clear all cookies.
 #[derive(Default)]
 pub struct CookieJar {
-    inner: RwLock<Arc<Jar>>,
+    inner: RwLock<Jar>,
 }
 
 impl CookieJar {
@@ -17,32 +17,25 @@ impl CookieJar {
         Self::default()
     }
 
+    fn read(&self) -> RwLockReadGuard<'_, Jar> {
+        self.inner.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Drop every stored cookie.
     pub(crate) fn clear(&self) {
-        let mut guard = self
-            .inner
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *guard = Arc::new(Jar::default());
+        let mut guard = self.inner.write().unwrap_or_else(PoisonError::into_inner);
+        *guard = Jar::default();
     }
 
     /// Return the `Cookie` header value that would be sent for `url`, if any.
     pub(crate) fn cookie_header(&self, url: &Url) -> Option<HeaderValue> {
-        let guard = self
-            .inner
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.cookies(url)
+        self.read().cookies(url)
     }
 }
 
 impl CookieStore for CookieJar {
     fn set_cookies(&self, cookie_headers: &mut dyn Iterator<Item = &HeaderValue>, url: &Url) {
-        let guard = self
-            .inner
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.set_cookies(cookie_headers, url);
+        self.read().set_cookies(cookie_headers, url);
     }
 
     fn cookies(&self, url: &Url) -> Option<HeaderValue> {

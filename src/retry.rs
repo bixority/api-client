@@ -1,4 +1,4 @@
-use crate::types::Method;
+use crate::types::{APIClientError, Method};
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 use std::time::Duration;
@@ -66,6 +66,17 @@ impl RetryPolicy {
 
     pub(crate) fn status_retryable(&self, status: u16) -> bool {
         self.retry_statuses.contains(&status)
+    }
+
+    /// Whether a request that failed with `e` is retried.
+    pub(crate) fn error_retryable(&self, e: &APIClientError) -> bool {
+        match e {
+            // reqwest reports a timeout as a request error too, so it is told
+            // apart first.
+            APIClientError::Request(re) if re.is_timeout() => self.retry_timeouts,
+            APIClientError::Request(re) => re.is_connect() || re.is_request(),
+            _ => false,
+        }
     }
 
     /// The wait after failed attempt `attempt` (1-based): `retry_after` when

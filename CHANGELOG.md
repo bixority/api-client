@@ -1,5 +1,57 @@
 # Changelog
 
+## 0.3.0
+
+### Breaking changes
+
+- `AuditConfig::tee_response` is removed. The response reaches the caller at once and is audited from a copy read by a
+  separate task. A body up to `audit_body_limit` (default 4 MiB) is stored under `response`, whether or not its length
+  was known up front, so a decoded (gzip, brotli, zstd, deflate) body is stored too. A longer body is stored whole
+  through `Auditor::write_audit_stream` when `Auditor::streams_bodies` is true, otherwise a `response_partial` record
+  with the head and a note is stored.
+- No audit record is dropped for load. With a store that keeps up, no caller waits. When the audit memory
+  (`audit_pending_bytes`) is full, `send()` or the read of a body waits for the store to make room, and only then.
+  A caller that keeps responses it has not read to the end while it reads another can wait forever when they have taken
+  all of the audit memory; read or drop a response first.
+- A response body that fails while the caller reads it is no longer retried or re-read by the layer.
+- The concurrency permit is released at the response head, or, with `hold_permit_until_body_end`, once the body has been
+  read or the response dropped. An audited body no longer holds it until it has been read.
+- `APIClient::base_url` is no longer a public field: it is read with the `APIClient::base_url()` accessor.
+- The request builder verbs take the URI as `impl Into<Cow<str>>`: a `&str` or a `String` is taken without a copy.
+  `headers` takes its `Headers` by value.
+- `API_CLIENT_AUDIT_PATH` is read once, when the first `AuditConfig` is made; a change after that is ignored.
+- The error of `Method::from_str` shows the input as given, not lower-cased.
+- The `call` debug event carries the request size and the timings of the permit wait and the head. Each audit task
+  reports its own `audit` debug event with the record path, the outcome (stored, streamed, or partial and why), the
+  sizes and the timings of the body and the write.
+
+### Added
+
+- `APIClientBuilder::audit_pending_bytes` (default 64 MiB): the bound on the audit bytes a client holds, and the cap of
+  `audit_body_limit`. A streamed response has no limit of its own, so one slow download can fill it.
+- `Auditor::streams_bodies`.
+- `AuditMetadata::new` takes `impl Into<String>` for the audit name.
+- A body of a retryable status is read to its end before the retry so its record is complete; read errors there are
+  ignored.
+- `response_partial` records for bodies dropped by the caller or that failed, and for bodies over the limit with a
+  non-streaming auditor.
+
+### Changed
+
+- The `tower` dependency is removed.
+
+### Fixed
+
+- The `INFO` log of a retry shows the path of the URL without the query (it showed the URI as given, which could carry
+  personal codes), and the base path is part of it.
+- `ObjectStorageAuditor` no longer copies a single-piece record on http(s) stores, and holds an http(s) response body
+  twice at most instead of three times.
+- `BackgroundAuditor` no longer misses a wake-up when it shuts down.
+
+### Deprecated
+
+- `AuditConfig::path`; use `AuditConfig::with_path`.
+
 ## 0.2.0
 
 ### Breaking changes

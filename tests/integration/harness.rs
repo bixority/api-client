@@ -3,8 +3,8 @@
 use api_client::{APIClient, ObjectStorageAuditor};
 use object_storage_client::ObjectStorageClient;
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use testcontainers::core::{IntoContainerPort, WaitFor};
 use testcontainers::runners::AsyncRunner;
@@ -43,12 +43,109 @@ pub fn unique_name() -> String {
     )
 }
 
-/// An object store the audit can write to. A container, when present, is
-/// stopped and removed when the store is dropped.
+/// A store's container. It is stopped and removed when the store is dropped,
+/// or, for Garage, when the last store that shares it is dropped.
+enum Container {
+    Azurite(#[allow(dead_code)] Box<ContainerAsync<GenericImage>>),
+    Garage(#[allow(dead_code)] Arc<SharedGarage>),
+}
+
+/// An object store the audit can write to.
 pub struct Store {
     vars: HashMap<String, String>,
     root: String,
-    _container: Option<ContainerAsync<GenericImage>>,
+    _container: Option<Container>,
+}
+
+/// One Garage container for all the tests of this binary that are running at
+/// a time. Each test has its own tokio runtime, and a container is tied to the
+/// runtime that started it, so a thread of its own runs it: it starts the
+/// container, waits for the stop signal and removes it.
+struct SharedGarage {
+    vars: HashMap<String, String>,
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for SharedGarage {
+    fn drop(&mut self) {
+        drop(self.stop.take());
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// The Garage that running tests share; it is gone once no test holds it.
+static GARAGE: Mutex<Weak<SharedGarage>> = Mutex::new(Weak::new());
+
+fn shared_garage() -> Arc<SharedGarage> {
+    let mut slot = GARAGE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(garage) = slot.upgrade() {
+        return garage;
+    }
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let (stop, stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let thread = std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("garage runtime");
+        rt.block_on(async move {
+            let (container, vars) = start_garage().await;
+            let _ = ready_tx.send(vars);
+            // Closed when the last test is done.
+            let _ = stop_rx.await;
+            drop(container);
+        });
+    });
+    // Release the lock before a possible panic so a failed start does not
+    // poison it and hide the real error in the other tests.
+    let Ok(vars) = ready_rx.recv() else {
+        drop(slot);
+        panic!("Garage did not start (is a container runtime available?)");
+    };
+    let garage = Arc::new(SharedGarage {
+        vars,
+        stop: Some(stop),
+        thread: Some(thread),
+    });
+    *slot = Arc::downgrade(&garage);
+    garage
+}
+
+/// Starts Garage with a default bucket and waits until S3 answers.
+async fn start_garage() -> (ContainerAsync<GenericImage>, HashMap<String, String>) {
+    let name = format!("api-client-it-garage-{}", unique_name());
+    let container = GenericImage::new(GARAGE_IMAGE, GARAGE_TAG)
+        .with_exposed_port(GARAGE_S3_PORT.tcp())
+        .with_wait_for(WaitFor::message_on_either_std("Creating default bucket"))
+        .with_copy_to("/etc/garage.toml", include_bytes!("garage.toml").to_vec())
+        .with_cmd(["/garage", "server", "--single-node", "--default-bucket"])
+        .with_env_var("GARAGE_DEFAULT_ACCESS_KEY", S3_ACCESS_KEY)
+        .with_env_var("GARAGE_DEFAULT_SECRET_KEY", S3_SECRET_KEY)
+        .with_env_var("GARAGE_DEFAULT_BUCKET", GARAGE_BUCKET)
+        .with_label(LABEL, "it-garage")
+        .with_container_name(name)
+        .start()
+        .await
+        .expect("start Garage (is a container runtime available?)");
+    let port = container
+        .get_host_port_ipv4(GARAGE_S3_PORT.tcp())
+        .await
+        .expect("Garage S3 host port");
+    let vars = s3_vars(port);
+    // The log line precedes API readiness: wait for a real S3 answer.
+    wait_until(|| async {
+        ObjectStorageClient::with_vars(vars.clone())
+            .bucket_exists(&format!("s3://{GARAGE_BUCKET}/"))
+            .await
+            .unwrap_or(false)
+    })
+    .await;
+    (container, vars)
 }
 
 impl Store {
@@ -62,40 +159,17 @@ impl Store {
         self.vars.clone()
     }
 
-    /// Starts Garage with a default bucket and waits until S3 answers.
+    /// A Garage with a default bucket, shared with the other running tests; the
+    /// root of each store is its own.
     pub async fn garage() -> Self {
-        let name = format!("api-client-it-garage-{}", unique_name());
-        let container = GenericImage::new(GARAGE_IMAGE, GARAGE_TAG)
-            .with_exposed_port(GARAGE_S3_PORT.tcp())
-            .with_wait_for(WaitFor::message_on_either_std("Creating default bucket"))
-            .with_copy_to("/etc/garage.toml", include_bytes!("garage.toml").to_vec())
-            .with_cmd(["/garage", "server", "--single-node", "--default-bucket"])
-            .with_env_var("GARAGE_DEFAULT_ACCESS_KEY", S3_ACCESS_KEY)
-            .with_env_var("GARAGE_DEFAULT_SECRET_KEY", S3_SECRET_KEY)
-            .with_env_var("GARAGE_DEFAULT_BUCKET", GARAGE_BUCKET)
-            .with_label(LABEL, "it-garage")
-            .with_container_name(name)
-            .start()
+        // Waiting for the container must not stop this runtime.
+        let garage = tokio::task::spawn_blocking(shared_garage)
             .await
-            .expect("start Garage (is a container runtime available?)");
-        let port = container
-            .get_host_port_ipv4(GARAGE_S3_PORT.tcp())
-            .await
-            .expect("Garage S3 host port");
-        let vars = s3_vars(port);
-        let root = format!("s3://{GARAGE_BUCKET}/{}", unique_name());
-        // The log line precedes API readiness: wait for a real S3 answer.
-        wait_until(|| async {
-            ObjectStorageClient::with_vars(vars.clone())
-                .bucket_exists(&format!("s3://{GARAGE_BUCKET}/"))
-                .await
-                .unwrap_or(false)
-        })
-        .await;
+            .expect("start Garage");
         Self {
-            vars,
-            root,
-            _container: Some(container),
+            vars: garage.vars.clone(),
+            root: format!("s3://{GARAGE_BUCKET}/{}", unique_name()),
+            _container: Some(Container::Garage(garage)),
         }
     }
 
@@ -138,7 +212,7 @@ impl Store {
         Self {
             vars,
             root: format!("az://{azure_container}/{}", unique_name()),
-            _container: Some(container),
+            _container: Some(Container::Azurite(Box::new(container))),
         }
     }
 

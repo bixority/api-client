@@ -1,11 +1,27 @@
 #[cfg(feature = "audit-core")]
-use crate::types::{AuditConfig, AuditMetadata};
-use crate::types::{HttpRequest, RequestTimeout};
+use crate::audit::RequestAudit;
+#[cfg(feature = "audit-core")]
+use crate::types::AuditConfig;
+use crate::types::HttpRequest;
 use crate::{APIClient, APIClientError, Headers, HttpResponse, Method};
 use bytes::Bytes;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use serde::Serialize;
+use std::borrow::Cow;
 use std::time::Duration;
+use url::form_urlencoded::Serializer;
+
+/// The total time limit of a request, before it is resolved against the
+/// client's default.
+#[derive(Clone, Copy)]
+enum RequestTimeout {
+    /// The client's `timeout_secs`.
+    Default,
+    /// This limit instead.
+    After(Duration),
+    /// No limit.
+    None,
+}
 
 /// A request under construction, started with [`APIClient::get`],
 /// [`APIClient::post`], [`APIClient::req`] and the like. Nothing is sent until
@@ -14,8 +30,9 @@ use std::time::Duration;
 pub struct RequestBuilder<'a> {
     client: &'a APIClient,
     method: Method,
-    uri: String,
-    query: Vec<(String, String)>,
+    uri: Cow<'a, str>,
+    /// The encoded query string, without a leading `?`.
+    query: String,
     headers: HeaderMap,
     body: Option<Bytes>,
     timeout: RequestTimeout,
@@ -26,12 +43,12 @@ pub struct RequestBuilder<'a> {
 }
 
 impl<'a> RequestBuilder<'a> {
-    pub(crate) fn new(client: &'a APIClient, method: Method, uri: &str) -> Self {
+    pub(crate) fn new(client: &'a APIClient, method: Method, uri: Cow<'a, str>) -> Self {
         Self {
             client,
             method,
-            uri: uri.to_owned(),
-            query: Vec::new(),
+            uri,
+            query: String::new(),
             headers: HeaderMap::new(),
             body: None,
             timeout: RequestTimeout::Default,
@@ -49,11 +66,9 @@ impl<'a> RequestBuilder<'a> {
         K: AsRef<str>,
         V: AsRef<str>,
     {
-        self.query.extend(
-            pairs
-                .into_iter()
-                .map(|(k, v)| (k.as_ref().to_owned(), v.as_ref().to_owned())),
-        );
+        let mut encoder = Serializer::for_suffix(std::mem::take(&mut self.query), 0);
+        encoder.extend_pairs(pairs);
+        self.query = encoder.finish();
         self
     }
 
@@ -80,8 +95,12 @@ impl<'a> RequestBuilder<'a> {
     }
 
     /// Merge `headers` in; a name set here already is replaced.
-    pub fn headers(mut self, headers: &Headers) -> Self {
-        self.headers.extend(headers.as_map().clone());
+    pub fn headers(mut self, headers: Headers) -> Self {
+        if self.headers.is_empty() {
+            self.headers = headers.into_map();
+        } else {
+            self.headers.extend(headers.into_map());
+        }
         self
     }
 
@@ -122,11 +141,8 @@ impl<'a> RequestBuilder<'a> {
 
     /// Hold the concurrency permit until the response body has been read to its
     /// end (or the response is dropped), instead of releasing it at the
-    /// response head.
-    ///
-    /// Deadlock hazard: a task that holds `max_concurrent` responses with unread
-    /// bodies and then awaits another request on the same client waits for
-    /// itself. Read or drop a response before starting the next request.
+    /// response head. See the deadlock hazard at
+    /// [`APIClientBuilder::hold_permit_until_body_end`](crate::APIClientBuilder::hold_permit_until_body_end).
     pub const fn hold_permit_until_body_end(mut self) -> Self {
         self.hold_permit = Some(true);
         self
@@ -152,32 +168,28 @@ impl<'a> RequestBuilder<'a> {
         }
         let url = self.client.build_url(&self.uri, &self.query)?;
 
-        #[cfg(feature = "audit-core")]
-        let audit_meta = if self.client.inner.has_auditor {
-            self.audit.as_ref().and_then(|a| {
-                a.name
-                    .as_ref()
-                    .map(|name| AuditMetadata::new(name, &self.uri).with_root_path(a.path.clone()))
-            })
-        } else {
-            None
-        };
-
+        let inner = &self.client.inner;
         let req = HttpRequest {
             method: self.method,
             url,
             headers: self.headers,
             body: self.body,
-            timeout: self.timeout,
-            hold_permit: self
-                .hold_permit
-                .unwrap_or(self.client.inner.hold_permit_default),
+            timeout: match self.timeout {
+                RequestTimeout::Default => inner.default_timeout,
+                RequestTimeout::After(limit) => Some(limit),
+                RequestTimeout::None => None,
+            },
+            hold_permit: self.hold_permit.unwrap_or(inner.hold_permit_default),
             #[cfg(feature = "audit-core")]
-            audit: self.audit,
-            #[cfg(feature = "audit-core")]
-            audit_meta,
+            audit: self.audit.map(|config| {
+                std::sync::Arc::new(RequestAudit::new(
+                    config,
+                    &self.uri,
+                    inner.transport.audit.has_auditor(),
+                ))
+            }),
         };
-        self.client.execute(req, &self.uri).await
+        self.client.execute(req).await
     }
 
     /// Keep the first error.

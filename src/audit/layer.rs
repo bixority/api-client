@@ -1,416 +1,356 @@
-use super::Auditor;
-use super::tee::{Tracker, tee};
-use super::utils::{
-    build_curl, cookie_header_for, head_record, log_body, not_audited_note, request_to_curl_chunks,
-};
-use crate::cookies::CookieJar;
-use crate::types::{
-    APIClientError, AuditMetadata, AuditTimings, BodyAudit, Call, Exchange, HttpRequest, Method,
-};
-use bytes::Bytes;
-use futures::StreamExt;
-use futures::future::BoxFuture;
-use std::sync::Arc;
-use std::sync::atomic::Ordering;
-use std::task::{Context, Poll};
-use std::time::{Duration, Instant};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
-use tokio::task::JoinHandle;
-use tower::{Layer, Service};
-use tracing::{debug, error, warn};
+//! The audit part of the transport: what every audited call shares, and what
+//! it does with the request and the head of the response.
 
-/// Audit layer (middleware factory).
+use super::Auditor;
+use super::body::{Plan, tee};
+use super::budget::Budget;
+use super::order::RequestAudit;
+use super::record::{LogPrefix, log_body};
+use super::store::{Store, ms, record_request};
+use super::task::{BodyTask, Sink, Target};
+use super::tracker::Tracker;
+use crate::cookies::CookieJar;
+use crate::transport::{AuditTimings, BodyAudit, Sent, Transport};
+use crate::types::{APIClientError, HttpRequest, Method};
+use bytes::Bytes;
+use futures::FutureExt;
+use futures::future::Either;
+use reqwest::ResponseBuilderExt;
+use std::sync::Arc;
+use std::time::Instant;
+use tokio::sync::Semaphore;
+use tracing::{debug, error};
+
+/// The audit part of the transport: what every audited call shares. Cheap to
+/// clone, as the tasks that write the records keep it.
 #[derive(Clone)]
-pub struct AuditLayer {
+pub struct AuditLayer(Arc<AuditShared>);
+
+pub struct AuditShared {
     cookies: Arc<CookieJar>,
-    auditor: Option<Arc<dyn Auditor>>,
+    pub(super) auditor: Option<Arc<dyn Auditor>>,
     /// Bounds the audit writes in flight; `None` is unbounded.
-    writes: Option<Arc<Semaphore>>,
-    /// The largest response body read whole to be audited.
+    pub(super) writes: Option<Arc<Semaphore>>,
+    /// The largest response body collected whole to be audited, at most the
+    /// client budget (`pending`): a body that could not fit it would never be
+    /// collected whole.
     body_limit: u64,
-    /// The tee writes in flight.
-    tracker: Arc<Tracker>,
+    /// The audit writes in flight.
+    pub(super) tracker: Arc<Tracker>,
+    /// The audit bytes held in memory, client-wide.
+    pub(super) pending: Arc<Budget>,
+    /// What the bodies being collected may take at most, promised before they
+    /// start, as large as `pending`: no set of collecting bodies can need more
+    /// than `pending` could give them, so none waits for another (see
+    /// `Collecting::promise`). It holds nothing itself.
+    collecting: Arc<Budget>,
+}
+
+impl std::ops::Deref for AuditLayer {
+    type Target = AuditShared;
+
+    fn deref(&self) -> &AuditShared {
+        &self.0
+    }
 }
 
 impl AuditLayer {
-    pub const fn new(
+    pub fn new(
         cookies: Arc<CookieJar>,
         auditor: Option<Arc<dyn Auditor>>,
         writes: Option<Arc<Semaphore>>,
         body_limit: u64,
-        tracker: Arc<Tracker>,
+        pending_bytes: u64,
     ) -> Self {
-        Self {
+        let pending = Budget::new(pending_bytes);
+        Self(Arc::new(AuditShared {
             cookies,
             auditor,
             writes,
-            body_limit,
-            tracker,
+            body_limit: body_limit.min(pending_bytes),
+            tracker: Arc::new(Tracker::default()),
+            collecting: Budget::new(pending.limit()),
+            pending,
+        }))
+    }
+
+    /// Whether an auditor is set.
+    pub(crate) fn has_auditor(&self) -> bool {
+        self.auditor.is_some()
+    }
+
+    /// Wait until every audit write has ended.
+    pub(crate) async fn flush(&self) {
+        self.tracker.wait().await;
+    }
+
+    /// The audit bytes held in memory now.
+    pub(crate) fn pending_bytes(&self) -> u64 {
+        self.pending.used()
+    }
+
+    /// The client-wide audit budget, for tests that read its counters.
+    #[cfg(test)]
+    pub(crate) fn pending(&self) -> &Budget {
+        &self.pending
+    }
+
+    /// Whether the call of `audit` is stored; else it is only logged.
+    fn stores(&self, audit: &RequestAudit) -> bool {
+        self.auditor.is_some() && audit.stored.is_some()
+    }
+
+    /// Send `req` through `transport`, auditing it: the request is recorded
+    /// first, and the response body is handed to a task of its own. A request
+    /// that is neither stored nor logged at DEBUG goes straight through,
+    /// without the audit state machine. That one is boxed: it is large, and
+    /// a call that is not audited must not carry it.
+    pub(crate) fn send<'a>(
+        &'a self,
+        transport: &'a Transport,
+        req: HttpRequest,
+    ) -> impl Future<Output = Result<Sent, APIClientError>> + Send + 'a {
+        let stored = req.audit.as_deref().is_some_and(|audit| self.stores(audit));
+        if !stored && !tracing::event_enabled!(tracing::Level::DEBUG) {
+            return Either::Left(
+                transport
+                    .send_http(req)
+                    .map(|r| r.map(|resp| Sent { resp, audit: None })),
+            );
         }
+        Either::Right(Box::pin(self.audited(transport, req, stored)))
     }
 }
-
-/// Middleware service wrapper.
-#[derive(Clone)]
-pub struct Audit<S> {
-    inner: S,
-    layer: AuditLayer,
-}
-
-impl<S> Layer<S> for AuditLayer {
-    type Service = Audit<S>;
-
-    fn layer(&self, inner: S) -> Self::Service {
-        Audit {
-            inner,
-            layer: self.clone(),
-        }
-    }
-}
-
-/// What a call that is stored needs.
-struct Store {
-    auditor: Arc<dyn Auditor>,
-    meta: AuditMetadata,
-    writes: Option<Arc<Semaphore>>,
-}
-
-/// Whole milliseconds, saturating.
-fn ms(d: Duration) -> u64 {
-    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
-}
-
-/// A slot for one audit write. `None` when there is no limit (or the limiter
-/// was closed, which nothing does).
-async fn write_slot(writes: Option<&Arc<Semaphore>>) -> Option<OwnedSemaphorePermit> {
-    writes?.clone().acquire_owned().await.ok()
-}
-
-impl Store {
-    /// Write one record under `path`, holding a write slot while it is
-    /// written; returns how long the write itself took.
-    async fn write(&self, path: &str, chunks: Vec<Bytes>) -> Duration {
-        let _slot = write_slot(self.writes.as_ref()).await;
-        let started = Instant::now();
-        let _ = self.auditor.write_audit_chunks(path, chunks).await;
-        started.elapsed()
-    }
-}
-
-impl<S> Service<Call> for Audit<S>
-where
-    S: Service<Call, Response = Exchange, Error = APIClientError> + Send + Clone + 'static,
-    S::Future: Send + 'static,
-{
-    type Response = Exchange;
-    type Error = APIClientError;
-    type Future = BoxFuture<'static, Result<Self::Response, Self::Error>>;
-
-    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
-        self.inner.poll_ready(cx)
-    }
-
-    fn call(&mut self, mut call: Call) -> Self::Future {
-        let to_store = self.layer.auditor.is_some() && call.req.audit_meta.is_some();
-        let to_log =
-            !to_store && call.req.audit.is_some() && tracing::event_enabled!(tracing::Level::DEBUG);
-        if !to_store && !to_log {
-            return Box::pin(self.inner.call(call));
-        }
-
-        let store = if to_store {
-            self.layer
-                .auditor
-                .clone()
-                .zip(call.req.audit_meta.take())
-                .map(|(auditor, meta)| Store {
-                    auditor,
-                    meta,
-                    writes: self.layer.writes.clone(),
-                })
-        } else {
-            None
-        };
-        let clone = self.inner.clone();
-        let inner = std::mem::replace(&mut self.inner, clone);
-        Box::pin(audited(inner, call, store, self.layer.clone()))
-    }
-}
-
-/// The request record being written by a task of its own, so that it ends
-/// even when the caller's future is dropped, and overlaps the exchange.
-type RequestWrite = JoinHandle<Duration>;
 
 /// What the response handling of one call works with.
-struct Ctx {
+struct Ctx<'a> {
     method: Method,
-    log_prefix: String,
+    /// Set when the call is stored; shared with the tasks that write its records.
     store: Option<Arc<Store>>,
-    request_write: Option<RequestWrite>,
+    /// The request's audit data when the call is only logged.
+    audit: Option<Arc<RequestAudit>>,
     timings: AuditTimings,
-    hold: bool,
-    tee: bool,
-    body_limit: u64,
-    tracker: Arc<Tracker>,
+    layer: &'a AuditLayer,
 }
 
-async fn audited<S>(
-    mut inner: S,
-    call: Call,
-    store: Option<Store>,
-    layer: AuditLayer,
-) -> Result<Exchange, APIClientError>
-where
-    S: Service<Call, Response = Exchange, Error = APIClientError>,
-{
-    let Call {
-        req,
-        permit,
-        permit_wait,
-    } = call;
-    let audit_response_body = req.audit.as_ref().is_none_or(|a| a.audit_response_body);
-    let log_prefix = req
-        .audit
-        .as_ref()
-        .and_then(|a| a.name.as_deref())
-        .map_or_else(|| "[audit]".to_string(), |n| format!("[audit:{n}]"));
-    let cookie_header = cookie_header_for(&layer.cookies, &req.url);
+impl AuditLayer {
+    async fn audited(
+        &self,
+        transport: &Transport,
+        mut req: HttpRequest,
+        stored: bool,
+    ) -> Result<Sent, APIClientError> {
+        let audit = req.audit.take();
+        let audit_response_body = audit.as_ref().is_none_or(|a| a.audit_response_body);
+        // A stored call keeps the request's audit data in its `Store`, a
+        // logged one in the context.
+        let (store, audit) = match audit {
+            Some(audit) if stored => (
+                Some(Arc::new(Store {
+                    layer: self.clone(),
+                    audit,
+                })),
+                None,
+            ),
+            audit => (None, audit),
+        };
+        let cookie_header = self.cookies.cookie_header(&req.url);
+        let cookies = cookie_header.as_ref().and_then(|h| h.to_str().ok());
 
-    let mut timings = AuditTimings::default();
-    // The store is shared with the request write task.
-    let store = store.map(Arc::new);
-    let request_write = record_request(
-        &req,
-        store.as_ref(),
-        cookie_header.as_deref(),
-        &log_prefix,
-        &mut timings,
-    );
-    let mut ctx = Ctx {
-        method: req.method,
-        log_prefix,
-        store,
-        request_write,
-        timings,
-        hold: req.hold_permit,
-        tee: req.audit.as_ref().is_some_and(|a| a.tee_response),
-        body_limit: layer.body_limit,
-        tracker: layer.tracker,
-    };
-
-    let called = Instant::now();
-    let exchange = inner
-        .call(Call {
-            req,
-            permit,
-            permit_wait,
-        })
+        let mut ctx = Ctx {
+            method: req.method,
+            store,
+            audit,
+            timings: AuditTimings::default(),
+            layer: self,
+        };
+        // Waits only when the audit memory is full.
+        record_request(
+            &req,
+            ctx.store.as_ref(),
+            cookies,
+            log_prefix(ctx.store.as_deref(), ctx.audit.as_deref()),
+            &mut ctx.timings,
+            self,
+        )
         .await;
-    ctx.timings.head_ms = ms(called.elapsed());
 
-    let Exchange {
-        resp,
-        permit,
-        audit: _,
-    } = match exchange {
-        Ok(exchange) => exchange,
-        Err(err) => {
-            // Without the URL's query: search parameters can carry personal
-            // codes.
-            error!("{} error response: {}", ctx.log_prefix, err.redacted());
-            ctx.finish_request_write().await;
-            return Err(err);
-        }
-    };
+        let called = Instant::now();
+        let sent = transport.send_http(req).await;
+        ctx.timings.head_ms = ms(called.elapsed());
 
-    let buffered =
-        audit_response_body && resp.content_length().is_some_and(|n| n <= ctx.body_limit);
-    if buffered {
-        ctx.buffered(resp, permit).await
-    } else {
-        // No body is read here, so the permit ends at the head unless it is
-        // held until the body does.
-        let permit = if ctx.hold { permit } else { None };
+        let resp = match sent {
+            Ok(resp) => resp,
+            Err(err) => {
+                // Without the URL's query: search parameters can carry personal
+                // codes.
+                error!("{} error response: {}", ctx.prefix(), err.redacted());
+                return Err(err);
+            }
+        };
+
         if !audit_response_body {
             if ctx.store.is_none() {
-                debug!(
-                    "{} response: {} (body muted)",
-                    ctx.log_prefix,
-                    resp.status()
-                );
+                debug!("{} response: {} (body muted)", ctx.prefix(), resp.status());
             }
-            ctx.finish_request_write().await;
-            Ok(ctx.exchange(resp, permit))
-        } else if ctx.tee && ctx.store.is_some() {
-            ctx.teed(resp, permit).await
-        } else {
-            ctx.head_only(resp, permit).await
+            return Ok(ctx.sent(resp));
         }
+        if has_no_body(ctx.method, &resp) {
+            return Ok(ctx.empty(resp));
+        }
+        if ctx.store.is_none()
+            && resp
+                .content_length()
+                .is_some_and(|n| n > ctx.layer.body_limit)
+        {
+            return Ok(ctx.head_only(resp));
+        }
+        ctx.collect(resp)
     }
 }
 
-impl Ctx {
-    fn exchange(self, resp: reqwest::Response, permit: Option<OwnedSemaphorePermit>) -> Exchange {
-        Exchange {
+/// Whether the response has no body to read: the reply to a `HEAD`, a 204 or
+/// 304, or a `Content-Length` of 0.
+fn has_no_body(method: Method, resp: &reqwest::Response) -> bool {
+    method == Method::Head
+        || matches!(resp.status().as_u16(), 204 | 304)
+        || resp.content_length() == Some(0)
+}
+
+/// The prefix of the log lines of a call, from its audit data.
+fn log_prefix<'a>(store: Option<&'a Store>, audit: Option<&'a RequestAudit>) -> LogPrefix<'a> {
+    LogPrefix(store.map(|s| &*s.audit).or(audit))
+}
+
+impl Ctx<'_> {
+    fn prefix(&self) -> LogPrefix<'_> {
+        log_prefix(self.store.as_deref(), self.audit.as_deref())
+    }
+
+    fn sent(self, resp: reqwest::Response) -> Sent {
+        Sent {
             resp,
-            permit,
             audit: Some(self.timings),
         }
     }
 
-    /// Read the body whole and audit it as received.
-    async fn buffered(
-        mut self,
-        resp: reqwest::Response,
-        permit: Option<OwnedSemaphorePermit>,
-    ) -> Result<Exchange, APIClientError> {
-        let status = resp.status();
-        let version = resp.version();
-        let headers = resp.headers().clone();
-        let read = Instant::now();
-        let body = match resp.bytes().await {
-            Ok(body) => body,
-            Err(err) => {
-                self.finish_request_write().await;
-                return Err(err.into());
-            }
-        };
-        self.timings.body = Some(BodyAudit::Buffered);
-        self.timings.body_ms = Some(ms(read.elapsed()));
-        self.timings.response_bytes = Some(body.len() as u64);
-        // The body is in memory: the exchange with the server is over, so the
-        // permit goes before the (possibly slow) response record is written.
-        drop(permit);
-
-        if let Some(store) = &self.store {
-            let path = store.meta.path(self.method, "response");
-            self.timings.response_record_ms =
-                Some(ms(store.write(&path, vec![body.clone()]).await));
+    /// No body: the empty record is written at once, by a task of its own.
+    fn empty(mut self, resp: reqwest::Response) -> Sent {
+        self.timings.body = Some(BodyAudit::Collect);
+        if let Some(store) = self.store.take() {
+            // Nothing is held in memory, so there is nothing to reserve.
+            let path = store.stored().meta.path(self.method, "response");
+            let guard = self.layer.tracker.start();
+            let turn = store.stored().order.turn();
+            tokio::spawn(async move {
+                let _guard = guard;
+                turn.wait().await;
+                let took = store.write(&path, vec![Bytes::new()]).await;
+                debug!(
+                    path = path.as_str(),
+                    outcome = "stored",
+                    response_bytes = 0u64,
+                    response_record_ms = ms(took),
+                    "audit"
+                );
+            });
         } else {
             debug!(
-                "{} response: {status}\n{}",
-                self.log_prefix,
-                log_body(&body)
-            );
-        }
-        self.finish_request_write().await;
-
-        let mut builder = http::Response::builder().status(status).version(version);
-        if let Some(h) = builder.headers_mut() {
-            *h = headers;
-        }
-        let http_resp = builder.body(body)?;
-        Ok(self.exchange(reqwest::Response::from(http_resp), None))
-    }
-
-    /// The body is left to the caller; only the head is audited.
-    async fn head_only(
-        mut self,
-        resp: reqwest::Response,
-        permit: Option<OwnedSemaphorePermit>,
-    ) -> Result<Exchange, APIClientError> {
-        self.timings.body = Some(BodyAudit::HeadOnly);
-        let note = not_audited_note(resp.content_length());
-        if let Some(store) = &self.store {
-            let record = head_record(resp.version(), resp.status(), resp.headers(), &note);
-            let path = store.meta.path(self.method, "response");
-            self.timings.response_record_ms =
-                Some(ms(store.write(&path, vec![Bytes::from(record)]).await));
-        } else {
-            debug!(
-                "{} response: {} [body not logged: {}]",
-                self.log_prefix,
+                "{} response: {}\n{}",
+                self.prefix(),
                 resp.status(),
-                note.trim_start_matches("[body not audited: ")
-                    .trim_end_matches(']')
+                log_body(&[])
             );
         }
-        self.finish_request_write().await;
-        Ok(self.exchange(resp, permit))
+        self.sent(resp)
     }
 
-    /// The body is stored by a task of its own while the caller reads it.
-    async fn teed(
-        mut self,
-        resp: reqwest::Response,
-        permit: Option<OwnedSemaphorePermit>,
-    ) -> Result<Exchange, APIClientError> {
-        self.timings.body = Some(BodyAudit::Tee);
-        let Some(store) = self.store.clone() else {
-            return Ok(self.exchange(resp, permit));
+    /// Nothing is stored and the body is longer than the limit: only the head
+    /// is logged.
+    fn head_only(mut self, resp: reqwest::Response) -> Sent {
+        self.timings.body = Some(BodyAudit::HeadOnly);
+        if let Some(n) = resp.content_length() {
+            debug!(
+                "{} response: {} [body not logged: content-length {n}]",
+                self.prefix(),
+                resp.status()
+            );
+        } else {
+            debug!(
+                "{} response: {} [body not logged: unknown length]",
+                self.prefix(),
+                resp.status()
+            );
+        }
+        self.sent(resp)
+    }
+
+    /// The body goes to the caller, and to a task of its own that stores (or
+    /// logs) it once the caller has read it. `send()` does not wait for it.
+    fn collect(mut self, mut resp: reqwest::Response) -> Result<Sent, APIClientError> {
+        self.timings.body = Some(BodyAudit::Collect);
+        let (status, version) = (resp.status(), resp.version());
+        let known = resp.content_length();
+        let known_over = known.is_some_and(|n| n > self.layer.body_limit);
+        // The caller's response gets the head as it is, moved out of the one
+        // that is read here; the task keeps a copy only when it stores.
+        let headers = std::mem::take(resp.headers_mut());
+        let extensions = std::mem::take(resp.extensions_mut());
+        let url = resp.url().clone();
+        let sink = match self.store.take() {
+            Some(store) => {
+                let response = store.stored().meta.path(self.method, "response");
+                // Past the limit a body goes on only to an auditor that
+                // streams it. For any other the caller's side stops sending
+                // at the limit (at the first byte when the length is known to
+                // be over), so that the rest takes no budget.
+                let streams = store.auditor().streams_bodies(&response);
+                Sink::Store(Target {
+                    turn: store.stored().order.turn(),
+                    store,
+                    response,
+                    method: self.method,
+                    streams,
+                    version,
+                    headers: headers.clone(),
+                })
+            }
+            None => Sink::Log(self.audit.take()),
         };
-        let (status, version, headers) = (resp.status(), resp.version(), resp.headers().clone());
-        let headers_for_caller = headers.clone();
-        let (streams, state) = tee(resp.bytes_stream().boxed());
-        let path = store.meta.path(self.method, "response");
-        let partial_path = store.meta.path(self.method, "response_partial");
-        let guard = self.tracker.start();
+        // The most a collecting body may take (see `Plan`): the length when it
+        // is known and within the limit, else the limit; none when the body is
+        // known to be over it.
+        let collect = if known_over {
+            0
+        } else {
+            known.unwrap_or(self.layer.body_limit)
+        };
+        let tee = tee(
+            resp.bytes_stream(),
+            self.layer.pending.clone(),
+            self.layer.collecting.clone(),
+            Plan {
+                collect,
+                streams: sink.streams(),
+            },
+        );
+
+        let mut http_resp = http::Response::builder()
+            .status(status)
+            .version(version)
+            .url(url)
+            .body(reqwest::Body::wrap_stream(tee.caller))?;
+        *http_resp.headers_mut() = headers;
+        http_resp.extensions_mut().extend(extensions);
+
+        let task = BodyTask { sink, status };
+        // Spawned now, not when the body is dropped: a drop may happen outside
+        // a runtime.
+        let guard = self.layer.tracker.start();
         tokio::spawn(async move {
             let _guard = guard;
-            // No write slot while the body streams: it can last as long as the
-            // caller likes, and its memory is bounded by the channel.
-            let _ = store
-                .auditor
-                .write_audit_stream(&path, streams.auditor)
-                .await;
-            if !state.done.load(Ordering::SeqCst) {
-                let note = format!(
-                    "[body incomplete: {} bytes seen]",
-                    state.seen.load(Ordering::Relaxed)
-                );
-                let record = head_record(version, status, &headers, &note);
-                let _ = store.write(&partial_path, vec![Bytes::from(record)]).await;
-            }
+            task.run(tee.rx).await;
         });
-        // The record of the stream is not waited for: it ends with the body.
-        let mut builder = http::Response::builder().status(status).version(version);
-        if let Some(h) = builder.headers_mut() {
-            *h = headers_for_caller;
-        }
-        self.finish_request_write().await;
-        let http_resp = builder.body(reqwest::Body::wrap_stream(streams.caller))?;
-        Ok(self.exchange(reqwest::Response::from(http_resp), permit))
+        Ok(self.sent(reqwest::Response::from(http_resp)))
     }
-
-    /// Wait for the request record to be written.
-    async fn finish_request_write(&mut self) {
-        let Some(task) = self.request_write.take() else {
-            return;
-        };
-        match task.await {
-            Ok(took) => self.timings.request_record_ms = Some(ms(took)),
-            Err(err) => warn!("audit request record task failed: {err}"),
-        }
-    }
-}
-
-/// Start writing the request record, or log the request when nothing is
-/// stored. The write is a task of its own: it ends even when the caller's
-/// future is dropped, and it overlaps the exchange.
-fn record_request(
-    req: &HttpRequest,
-    store: Option<&Arc<Store>>,
-    cookies: Option<&str>,
-    log_prefix: &str,
-    timings: &mut AuditTimings,
-) -> Option<RequestWrite> {
-    let Some(store) = store else {
-        let curl = build_curl(req, cookies);
-        timings.request_bytes = curl.len() as u64;
-        debug!("{log_prefix} request: {curl}");
-        return None;
-    };
-    let chunks = request_to_curl_chunks(
-        req.url.as_str(),
-        req.method,
-        &req.headers,
-        req.body.as_ref(),
-        cookies,
-    );
-    timings.request_bytes = chunks.iter().map(|c| c.len() as u64).sum();
-    let path = store.meta.path(req.method, "request");
-    let store = store.clone();
-    Some(tokio::spawn(
-        async move { store.write(&path, chunks).await },
-    ))
 }

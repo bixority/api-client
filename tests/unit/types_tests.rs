@@ -1,47 +1,41 @@
 #[cfg(feature = "audit-core")]
-use crate::{AuditConfig, AuditMetadata};
+use crate::AuditConfig;
 use crate::{Headers, HttpResponse, Method, StatusCode};
 use futures::StreamExt;
 use std::str::FromStr;
 
-#[tokio::test]
-async fn test_http_response_methods() {
+fn response_of(body: &'static str) -> HttpResponse {
     let http_resp = http::Response::builder()
         .status(200)
         .header("x-test", "value")
-        .body(reqwest::Body::from("{\"result\":\"ok\"}"))
+        .body(reqwest::Body::from(body))
         .expect("Failed to build mock response");
-    let resp = reqwest::Response::from(http_resp);
-    let my_resp = HttpResponse::from_reqwest(resp, None);
+    HttpResponse::from_reqwest(reqwest::Response::from(http_resp), None)
+}
 
-    assert_eq!(my_resp.status().as_u16(), 200);
+#[tokio::test]
+async fn test_http_response_methods() {
+    let resp = response_of("{\"result\":\"ok\"}");
+    assert_eq!(resp.status().as_u16(), 200);
     assert_eq!(
-        my_resp.header("x-test").expect("Missing x-test header"),
+        resp.header("x-test").expect("Missing x-test header"),
         "value"
     );
     assert_eq!(
-        my_resp.text().await.expect("Failed to get text"),
+        resp.text().await.expect("Failed to get text"),
         "{\"result\":\"ok\"}"
     );
 
-    // Test JSON (need to recreate response as text() consumes body)
-    let http_resp = http::Response::builder()
-        .status(200)
-        .body(reqwest::Body::from("{\"result\":\"ok\"}"))
-        .expect("Failed to build mock JSON response");
-    let resp = reqwest::Response::from(http_resp);
-    let my_resp = HttpResponse::from_reqwest(resp, None);
-    let json: serde_json::Value = my_resp.json().await.expect("Failed to parse JSON");
+    // `text()` consumes the body, so each reader gets a new response.
+    let json: serde_json::Value = response_of("{\"result\":\"ok\"}")
+        .json()
+        .await
+        .expect("Failed to parse JSON");
     assert_eq!(json["result"], "ok");
 
-    // Test bytes_stream
-    let http_resp = http::Response::builder()
-        .status(200)
-        .body(reqwest::Body::from("data"))
-        .expect("Failed to build mock stream response");
-    let resp = reqwest::Response::from(http_resp);
-    let my_resp = HttpResponse::from_reqwest(resp, None);
-    let mut stream = my_resp.bytes_stream().expect("Failed to get bytes stream");
+    let mut stream = response_of("data")
+        .bytes_stream()
+        .expect("Failed to get bytes stream");
     let bytes = stream
         .next()
         .await
@@ -59,6 +53,9 @@ fn test_method_from_str() -> Result<(), crate::APIClientError> {
     assert_eq!(Method::from_str("patch")?, Method::Patch);
     assert_eq!(Method::from_str("HEAD")?, Method::Head);
     assert!(Method::from_str("INVALID").is_err());
+    // The error shows the input as given, not lower-cased.
+    let err = Method::from_str("FeTcH").expect_err("unsupported");
+    assert!(matches!(&err, crate::APIClientError::UnsupportedMethod(m) if m == "FeTcH"));
     Ok(())
 }
 
@@ -70,21 +67,19 @@ fn test_method_display() {
 
 #[test]
 fn test_status_code() {
-    let sc = StatusCode(200);
-    assert!(sc.is_success());
-    assert!(!sc.is_client_error());
-    assert!(!sc.is_server_error());
-    assert_eq!(sc.as_u16(), 200);
-
-    let sc = StatusCode(404);
-    assert!(!sc.is_success());
-    assert!(sc.is_client_error());
-    assert!(!sc.is_server_error());
-
-    let sc = StatusCode(500);
-    assert!(!sc.is_success());
-    assert!(!sc.is_client_error());
-    assert!(sc.is_server_error());
+    // (code, success, client error, server error)
+    for (code, success, client, server) in [
+        (200, true, false, false),
+        (404, false, true, false),
+        (500, false, false, true),
+    ] {
+        let sc = StatusCode(code);
+        assert_eq!(sc.as_u16(), code);
+        assert_eq!(
+            (sc.is_success(), sc.is_client_error(), sc.is_server_error()),
+            (success, client, server)
+        );
+    }
 }
 
 #[test]
@@ -102,6 +97,23 @@ fn test_headers_builder() {
     assert_eq!(
         headers.get("authorization"),
         Some("Bearer token123".to_string())
+    );
+}
+
+#[test]
+fn test_authorization_bearer_is_sensitive() {
+    let headers = Headers::new().authorization_bearer("token123");
+    assert!(!format!("{headers:?}").contains("token123"));
+    assert_eq!(
+        headers.get("authorization"),
+        Some("Bearer token123".to_string())
+    );
+    // A token that cannot be a header value sets nothing.
+    assert_eq!(
+        Headers::new()
+            .authorization_bearer("a\nb")
+            .get("authorization"),
+        None
     );
 }
 
@@ -132,73 +144,6 @@ fn test_audit_config() {
         std::env::var("API_CLIENT_AUDIT_PATH").ok()
     );
     assert!(default_config.audit_response_body);
-}
-
-#[cfg(feature = "audit-core")]
-#[test]
-fn test_audit_metadata() {
-    let meta = AuditMetadata::new("test-audit", "/some/path?query=1");
-    assert_eq!(meta.audit_name, "test-audit");
-    assert_eq!(meta.uri_path, "some/path?query=1");
-    assert_ne!(meta.date_path, "");
-    assert_ne!(meta.timestamp, "");
-    assert_ne!(meta.request_id, "");
-
-    let path = meta.path(Method::Get, "request");
-    let expected = format!(
-        "{}/{}/{}/{}_{}_{}_request.txt",
-        meta.date_path,
-        meta.audit_name,
-        meta.uri_path,
-        Method::Get,
-        meta.timestamp,
-        meta.request_id
-    );
-    assert_eq!(path, expected);
-
-    // Test with root path
-    let meta_with_root = meta.clone().with_root_path(Some("my-root".to_string()));
-    let path = meta_with_root.path(Method::Get, "request");
-    let expected = format!(
-        "my-root/{}/{}/{}/{}_{}_{}_request.txt",
-        meta.date_path,
-        meta.audit_name,
-        meta.uri_path,
-        Method::Get,
-        meta.timestamp,
-        meta.request_id
-    );
-    assert_eq!(path, expected);
-
-    // Test with root path having leading and trailing slashes
-    let meta_with_slashed_root = meta
-        .clone()
-        .with_root_path(Some("/nested/root/dir/".to_string()));
-    let path = meta_with_slashed_root.path(Method::Get, "response");
-    let expected = format!(
-        "nested/root/dir/{}/{}/{}/{}_{}_{}_response.txt",
-        meta.date_path,
-        meta.audit_name,
-        meta.uri_path,
-        Method::Get,
-        meta.timestamp,
-        meta.request_id
-    );
-    assert_eq!(path, expected);
-
-    // Test with empty root path
-    let meta_empty_root = meta.clone().with_root_path(Some("///".to_string()));
-    let path = meta_empty_root.path(Method::Get, "request");
-    let expected = format!(
-        "{}/{}/{}/{}_{}_{}_request.txt",
-        meta.date_path,
-        meta.audit_name,
-        meta.uri_path,
-        Method::Get,
-        meta.timestamp,
-        meta.request_id
-    );
-    assert_eq!(path, expected);
 }
 
 #[tokio::test]

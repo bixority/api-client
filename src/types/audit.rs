@@ -1,6 +1,15 @@
 use crate::types::Method;
 use chrono::Utc;
+use std::sync::OnceLock;
 use uuid::Uuid;
+
+/// The root path from `API_CLIENT_AUDIT_PATH`, read once: a change to the
+/// variable after the first [`AuditConfig`] is made is ignored.
+fn env_audit_path() -> Option<String> {
+    static PATH: OnceLock<Option<String>> = OnceLock::new();
+    PATH.get_or_init(|| std::env::var("API_CLIENT_AUDIT_PATH").ok())
+        .clone()
+}
 
 /// Configuration for auditing a single request.
 #[derive(Clone, Debug)]
@@ -10,23 +19,20 @@ pub struct AuditConfig {
     /// Optional root path for audit storage.
     pub path: Option<String>,
     /// Whether to audit the response body. If false, the response can be streamed.
+    /// The body is stored once the caller has read it to its end.
     pub audit_response_body: bool,
-    /// Whether a response body that is too large to buffer is stored while the
-    /// caller streams it. See [`Self::tee_response`].
-    pub tee_response: bool,
 }
 
 impl AuditConfig {
     /// Create a new audit configuration with the given name.
     ///
-    /// The audit path is initialized from the `API_CLIENT_AUDIT_PATH` environment variable if set.
+    /// The audit path starts as `API_CLIENT_AUDIT_PATH`, if set (read once, see
+    /// [`Self::default`]).
     #[must_use]
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             name: Some(name.into()),
-            path: std::env::var("API_CLIENT_AUDIT_PATH").ok(),
-            audit_response_body: true,
-            tee_response: false,
+            ..Self::default()
         }
     }
 
@@ -38,31 +44,16 @@ impl AuditConfig {
     }
 
     /// Set the root path for audit storage.
+    #[deprecated(since = "0.3.0", note = "use `with_path`")]
     #[must_use]
-    pub fn path(mut self, path: impl Into<String>) -> Self {
-        self.path = Some(path.into());
-        self
+    pub fn path(self, path: impl Into<String>) -> Self {
+        self.with_path(path)
     }
 
     /// Set the name for this audit entry.
     #[must_use]
     pub fn with_name(mut self, name: impl Into<String>) -> Self {
         self.name = Some(name.into());
-        self
-    }
-
-    /// Store a response body that is too large to buffer (longer than the
-    /// client's `audit_body_limit`, or of unknown length such as a chunked or
-    /// decompressed one) as the caller streams it, instead of a head-only
-    /// record. The body goes to the auditor through a bounded channel of 8
-    /// chunks, so a slow auditor slows the caller. If the body ends early (the
-    /// caller drops it, or it fails), nothing is stored under `response`; a
-    /// `response_partial` record notes how much was seen. Use
-    /// [`APIClient::flush_audit`](crate::APIClient::flush_audit) to wait for the
-    /// writes before a shutdown.
-    #[must_use]
-    pub const fn tee_response(mut self) -> Self {
-        self.tee_response = true;
         self
     }
 
@@ -75,12 +66,12 @@ impl AuditConfig {
 }
 
 impl Default for AuditConfig {
+    /// No name; the path comes from `API_CLIENT_AUDIT_PATH`, read once (see [`Self::new`]).
     fn default() -> Self {
         Self {
             name: None,
-            path: std::env::var("API_CLIENT_AUDIT_PATH").ok(),
+            path: env_audit_path(),
             audit_response_body: true,
-            tee_response: false,
         }
     }
 }
@@ -102,7 +93,7 @@ pub struct AuditMetadata {
 
 impl AuditMetadata {
     #[must_use]
-    pub fn new(audit_name: &str, uri: &str) -> Self {
+    pub fn new(audit_name: impl Into<String>, uri: &str) -> Self {
         let now = Utc::now();
         let mut buf = Uuid::encode_buffer();
         let hex = Uuid::new_v4().simple().encode_lower(&mut buf);
@@ -114,7 +105,7 @@ impl AuditMetadata {
             timestamp: now.format("%y%m%d_%H%M%S").to_string(),
             request_id,
             uri_path: uri.trim_matches('/').to_owned(),
-            audit_name: audit_name.to_owned(),
+            audit_name: audit_name.into(),
         }
     }
 

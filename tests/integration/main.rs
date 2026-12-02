@@ -1,10 +1,10 @@
 //! End-to-end tests of the object-storage audit against real stores.
 //!
-//! Each test starts its own container (Garage for S3, Azurite for Azure Blob),
-//! sends a request to a local mock server and reads the audit records back
-//! from the store. They need a container runtime (`DOCKER_HOST`).
-//! `ObjectStorageAuditor` swallows store errors, so only reading back proves a
-//! record was written.
+//! The S3 tests share one Garage container while they run; the Azure test
+//! starts its own Azurite container. A test sends a request to a local mock
+//! server and reads the audit records back from the store. They need a
+//! container runtime (`DOCKER_HOST`). `ObjectStorageAuditor` swallows store
+//! errors, so only reading back proves a record was written.
 
 #![allow(deprecated)]
 #![allow(clippy::significant_drop_tightening)]
@@ -34,7 +34,10 @@ async fn send(client: &APIClient, root: &str) -> (u16, String) {
         .await
         .expect("request must succeed");
     let status = response.status().as_u16();
-    (status, response.text().await.expect("response body"))
+    let body = response.text().await.expect("response body");
+    // The records are written in the background.
+    client.flush_audit().await;
+    (status, body)
 }
 
 /// Lists the records below `root` and returns the one ending in `suffix`,
@@ -61,6 +64,21 @@ async fn find_record(store: &ObjectStorageClient, root: &str, suffix: &str) -> S
 async fn read(store: &ObjectStorageClient, url: &str) -> String {
     let bytes = store.get(url).await.expect("read audit record");
     String::from_utf8(bytes.to_vec()).expect("utf-8 record")
+}
+
+/// A JSON body of at least `min` bytes, with single quotes in it.
+fn items_json(min: usize) -> String {
+    let mut body = String::from("{\"items\":[");
+    let mut i = 0;
+    while body.len() < min {
+        if i > 0 {
+            body.push(',');
+        }
+        let _ = write!(body, "\"it's #{i} \u{142}\"");
+        i += 1;
+    }
+    body.push_str("]}");
+    body
 }
 
 /// Runs the full scenario against `store`: request, then read both records back.
@@ -124,19 +142,10 @@ async fn large_body_with_quotes_is_stored_byte_identical() {
     let root = store.root();
 
     // Above 8 MiB, so the audit is a multipart upload; with single quotes.
-    let mut body = String::from("{\"items\":[");
-    let mut i = 0;
-    while body.len() < 9 * 1024 * 1024 {
-        if i > 0 {
-            body.push(',');
-        }
-        let _ = write!(body, "\"it's #{i} \u{142}\"");
-        i += 1;
-    }
-    body.push_str("]}");
+    let body = items_json(9 * 1024 * 1024);
 
     // The mock answers after one read, so the upload of the body may be cut
-    // short; the request audit is written before the call and is what is checked.
+    // short; the request audit is what is checked.
     let _ = client
         .request(
             URI,
@@ -147,6 +156,7 @@ async fn large_body_with_quotes_is_stored_byte_identical() {
             Some(AuditConfig::new(AUDIT_NAME).with_path(&root)),
         )
         .await;
+    client.flush_audit().await;
 
     let key = find_record(&reader, &root, "_request.txt").await;
     let stored = reader
@@ -181,16 +191,7 @@ async fn large_response_is_stored_byte_identical() {
 
     // Above the 256 KiB pretty limit: audited as received, not re-rendered
     // (compact JSON would differ from its pretty form).
-    let mut body = String::from("{\"items\":[");
-    let mut i = 0;
-    while body.len() < 400 * 1024 {
-        if i > 0 {
-            body.push(',');
-        }
-        let _ = write!(body, "\"it's #{i} \u{142}\"");
-        i += 1;
-    }
-    body.push_str("]}");
+    let body = items_json(400 * 1024);
 
     let mock = mock_server(Box::leak(body.clone().into_boxed_str())).await;
     let client = audited_client(&mock.base_url, store.vars());

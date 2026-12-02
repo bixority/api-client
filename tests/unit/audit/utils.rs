@@ -11,6 +11,8 @@ fn test_shell_quote() {
     assert_eq!(shell_quote("needs quote"), "'needs quote'");
     assert_eq!(shell_quote("it's"), r"'it'\''s'");
     assert_eq!(shell_quote("complex chars: $?*"), "'complex chars: $?*'");
+    assert_eq!(shell_quote("h\u{e9}llo"), "'h\u{e9}llo'");
+    assert_eq!(shell_quote("''"), r"''\'''\'''");
 }
 
 #[test]
@@ -50,8 +52,8 @@ fn test_request_to_curl() {
     );
 }
 
-#[test]
-fn credentials_are_redacted_in_the_curl_line() {
+/// Every kind of credential header, and `x-test: <plain>`.
+fn credential_headers(plain: &'static str) -> HeaderMap {
     let mut headers = HeaderMap::new();
     headers.insert(
         reqwest::header::AUTHORIZATION,
@@ -66,8 +68,14 @@ fn credentials_are_redacted_in_the_curl_line() {
     headers.insert(HeaderName::from_static("x-api-key"), marked);
     headers.insert(
         HeaderName::from_static("x-test"),
-        HeaderValue::from_static("value"),
+        HeaderValue::from_static(plain),
     );
+    headers
+}
+
+#[test]
+fn credentials_are_redacted_in_the_curl_line() {
+    let headers = credential_headers("value");
 
     let curl = request_to_curl("https://example.com/api", Method::Get, &headers, None, None);
 
@@ -77,24 +85,6 @@ fn credentials_are_redacted_in_the_curl_line() {
          -H 'proxy-authorization: Basic <redacted>' -H 'x-api-key: <redacted>' \
          -H 'x-test: value'"
     );
-}
-
-#[test]
-fn audit_path_has_no_empty_segment_for_root_uri() {
-    use crate::types::AuditMetadata;
-    // A request to `/` has an empty URI path; that must not leave `//` in the key.
-    let meta = AuditMetadata::new("nvd_saml", "/");
-    let path = meta.path(Method::Post, "request");
-    assert!(!path.contains("//"), "{path}");
-    assert!(path.contains("/nvd_saml/POST_"), "{path}");
-}
-
-#[test]
-fn audit_path_keeps_nested_uri_segments() {
-    use crate::types::AuditMetadata;
-    let meta = AuditMetadata::new("nvd_saml", "/v1/items/");
-    let path = meta.path(Method::Get, "response");
-    assert!(path.contains("/nvd_saml/v1/items/GET_"), "{path}");
 }
 
 #[test]
@@ -128,28 +118,24 @@ fn curl_non_utf8_body_is_a_note_in_the_log_line() {
     );
 }
 
+/// The chunks of a `POST` of `body` with no headers or cookies.
+fn post_chunks(body: &Bytes) -> Vec<Bytes> {
+    request_to_curl_chunks(
+        "https://example.com",
+        Method::Post,
+        &HeaderMap::new(),
+        Some(body),
+        None,
+    )
+}
+
 fn joined(chunks: &[Bytes]) -> Vec<u8> {
     chunks.iter().flat_map(|c| c.iter().copied()).collect()
 }
 
 #[test]
 fn curl_chunks_concatenate_to_request_to_curl() {
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        reqwest::header::AUTHORIZATION,
-        HeaderValue::from_static("Bearer eyJhbGciOiJSUzI1NiJ9.secret"),
-    );
-    headers.insert(
-        reqwest::header::PROXY_AUTHORIZATION,
-        HeaderValue::from_static("Basic dXNlcjpwYXNz"),
-    );
-    let mut marked = HeaderValue::from_static("api-key-123");
-    marked.set_sensitive(true);
-    headers.insert(HeaderName::from_static("x-api-key"), marked);
-    headers.insert(
-        HeaderName::from_static("x-test"),
-        HeaderValue::from_static("it's"),
-    );
+    let headers = credential_headers("it's");
 
     let big = format!("{{\"k\":\"{}'x\"}}", "a".repeat(1 << 20)).into_bytes();
     let bodies: Vec<Option<Vec<u8>>> = vec![
@@ -208,13 +194,7 @@ fn curl_chunks_concatenate_to_request_to_curl() {
 #[test]
 fn curl_chunks_share_the_body_memory() {
     let body = Bytes::from(format!(r#"{{"a":"{}","c":[1,2,3]}}"#, "b".repeat(100_000)));
-    let chunks = request_to_curl_chunks(
-        "https://example.com",
-        Method::Post,
-        &HeaderMap::new(),
-        Some(&body),
-        None,
-    );
+    let chunks = post_chunks(&body);
     // Head, opening quote, the body, closing quote.
     assert_eq!(chunks.len(), 4, "{chunks:?}");
     assert_eq!(chunks[2].as_ptr(), body.as_ptr());
@@ -224,13 +204,7 @@ fn curl_chunks_share_the_body_memory() {
 #[test]
 fn curl_chunks_many_quotes_stay_few_pieces() {
     let body = Bytes::from("it's a 'test' ".repeat(50_000));
-    let chunks = request_to_curl_chunks(
-        "https://example.com",
-        Method::Post,
-        &HeaderMap::new(),
-        Some(&body),
-        None,
-    );
+    let chunks = post_chunks(&body);
     assert_eq!(chunks.len(), 2, "{chunks:?}");
     let joined: Vec<u8> = chunks.iter().flat_map(|c| c.to_vec()).collect();
     let expected = request_to_curl(
@@ -246,13 +220,7 @@ fn curl_chunks_many_quotes_stay_few_pieces() {
 #[test]
 fn curl_chunks_safe_body_is_one_shared_piece() {
     let body = Bytes::from_static(b"safe-body");
-    let chunks = request_to_curl_chunks(
-        "https://example.com",
-        Method::Post,
-        &HeaderMap::new(),
-        Some(&body),
-        None,
-    );
+    let chunks = post_chunks(&body);
     assert_eq!(chunks.len(), 2, "{chunks:?}");
     assert_eq!(chunks[1].as_ptr(), body.as_ptr());
 }
@@ -301,13 +269,7 @@ fn curl_chunks_of_binary_bodies_match_the_lossy_reference() {
     for body in bodies {
         assert!(std::str::from_utf8(&body).is_err());
         let bytes = Bytes::from(body.clone());
-        let chunks = request_to_curl_chunks(
-            "https://example.com",
-            Method::Post,
-            &HeaderMap::new(),
-            Some(&bytes),
-            None,
-        );
+        let chunks = post_chunks(&bytes);
         assert!(
             joined(&chunks) == lossy_reference(&body).as_bytes(),
             "mismatch for a body of {} bytes",
@@ -321,14 +283,42 @@ fn curl_chunks_of_a_binary_body_are_windows() {
     let mut body = vec![0xffu8];
     body.extend(std::iter::repeat_n(b'\'', 200_000));
     let bytes = Bytes::from(body);
-    let chunks = request_to_curl_chunks(
-        "https://example.com",
-        Method::Post,
-        &HeaderMap::new(),
-        Some(&bytes),
-        None,
-    );
+    let chunks = post_chunks(&bytes);
     // Quoted body 800 KB: far more than the head and a few pieces, none above a window.
     assert!(chunks.len() > 10, "{}", chunks.len());
     assert!(chunks.iter().skip(1).all(|c| c.len() <= 64 * 1024));
+}
+
+#[tokio::test]
+async fn default_write_audit_chunks_delivers_the_curl_bytes() {
+    use crate::audit::Auditor;
+    use crate::unit_tests::support::recorder::{Handle, Recorder};
+    use std::sync::Arc;
+
+    let rec = Arc::new(Recorder::default());
+    let body = Bytes::from_static(b"{\"k\":\"it's\"}");
+    let headers = HeaderMap::new();
+    let chunks = request_to_curl_chunks(
+        "https://example.com/x",
+        Method::Post,
+        &headers,
+        Some(&body),
+        None,
+    );
+    Handle(rec.clone())
+        .write_audit_chunks("p/request.txt", chunks)
+        .await
+        .expect("write");
+
+    let expected = request_to_curl(
+        "https://example.com/x",
+        Method::Post,
+        &headers,
+        Some(&body),
+        None,
+    );
+    let got = rec.stored("");
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].0, "p/request.txt");
+    assert_eq!(got[0].1, expected.into_bytes());
 }

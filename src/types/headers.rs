@@ -1,4 +1,4 @@
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderName, HeaderValue};
 
 /// Builder for the request header collection.
 #[derive(Clone, Debug, Default)]
@@ -9,9 +9,7 @@ pub struct Headers {
 impl Headers {
     #[must_use]
     pub fn new() -> Self {
-        Self {
-            inner: HeaderMap::new(),
-        }
+        Self::default()
     }
 
     #[must_use]
@@ -28,12 +26,18 @@ impl Headers {
     }
 
     #[must_use]
-    pub fn authorization_bearer(self, token: &str) -> Self {
-        self.insert("authorization", &format!("Bearer {token}"))
+    pub fn authorization_bearer(mut self, token: &str) -> Self {
+        // Marked sensitive: the token stays out of `Debug` output and out of
+        // the HTTP/2 header compression table.
+        if let Ok(mut value) = HeaderValue::try_from(format!("Bearer {token}")) {
+            value.set_sensitive(true);
+            self.inner.insert(AUTHORIZATION, value);
+        }
+        self
     }
 
-    pub(crate) const fn as_map(&self) -> &HeaderMap {
-        &self.inner
+    pub(crate) fn into_map(self) -> HeaderMap {
+        self.inner
     }
 
     #[must_use]

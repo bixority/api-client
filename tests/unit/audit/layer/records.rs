@@ -1,0 +1,315 @@
+use super::*;
+use crate::audit::{Auditor, RequestAudit};
+use crate::types::HttpRequest;
+use crate::unit_tests::support::raw::{raw_server, reply, send_pieces};
+use crate::unit_tests::support::recorder::Handle;
+use crate::unit_tests::support::{Reply, ok, response, serve};
+use crate::{APIClientError, Method};
+use futures::FutureExt;
+use futures::future::BoxFuture;
+use reqwest::header::HeaderMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+#[tokio::test]
+async fn a_request_without_audit_config_touches_no_auditor() {
+    let server = serve(|_, _| ok("hello")).await;
+    let rec = Arc::new(Recorder::default());
+    let client = client(&server.url, &rec).built();
+
+    let resp = client
+        .post("/plain")
+        .body("payload")
+        .send()
+        .await
+        .expect("send");
+    assert_eq!(resp.bytes().await.expect("bytes"), "hello");
+    assert_eq!(rec.count(), 0);
+}
+
+/// The caller's response is built from the parts of the one that was read:
+/// the real URL, the headers and the status stay.
+#[tokio::test]
+async fn an_audited_response_keeps_its_url_and_head() {
+    let server = serve(|_, _| {
+        Reply::raw(response(
+            "201 Created",
+            &[("x-token", "abc"), ("set-cookie", "a=b")],
+            "hello",
+        ))
+    })
+    .await;
+    let rec = Arc::new(Recorder::default());
+    let client = client(&server.url, &rec).built();
+    let url = client.build_url("/where", "q=1").expect("url");
+    let req = HttpRequest {
+        method: Method::Get,
+        url: url.clone(),
+        headers: HeaderMap::new(),
+        body: None,
+        timeout: None,
+        hold_permit: false,
+        audit: Some(Arc::new(RequestAudit::new(
+            AuditConfig::new("t"),
+            "/where",
+            true,
+        ))),
+    };
+
+    let sent = client.inner.transport.send(req).await.expect("send");
+
+    assert_eq!(sent.resp.url(), &url);
+    assert_eq!(sent.resp.status(), 201);
+    assert_eq!(sent.resp.headers()["x-token"], "abc");
+    assert_eq!(sent.resp.headers()["set-cookie"], "a=b");
+    assert_eq!(sent.resp.bytes().await.expect("bytes"), "hello");
+    client.flush_audit().await;
+    let stored = rec.stored("_response.txt");
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].1, b"hello");
+}
+
+#[tokio::test]
+async fn a_cancelled_call_still_gets_its_request_record() {
+    let server = serve(|_, _| Reply::Hang).await;
+    let rec = Arc::new(Recorder {
+        request_delay: Duration::from_millis(200),
+        ..Recorder::default()
+    });
+    let client = client(&server.url, &rec).built();
+
+    let call = client.get("/cancelled").audit(AuditConfig::new("t")).send();
+    let outcome = tokio::time::timeout(Duration::from_millis(50), call).await;
+    assert!(outcome.is_err(), "the call must still be waiting");
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while rec.stored("_request.txt").is_empty() {
+        assert!(Instant::now() < deadline, "the request record never came");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(rec.stored("_response.txt").len(), 0);
+}
+
+#[tokio::test]
+async fn a_retried_get_stores_a_record_pair_per_attempt() {
+    let server = serve(|n, _| {
+        if n < 2 {
+            Reply::raw(response("503 Service Unavailable", &[], ""))
+        } else {
+            ok("done")
+        }
+    })
+    .await;
+    let rec = Arc::new(Recorder::default());
+    let client = client(&server.url, &rec).built();
+
+    let resp = audited_get(&client, "/flaky").await;
+    assert_eq!(resp.bytes().await.expect("bytes"), "done");
+    client.flush_audit().await;
+
+    let requests = rec.stored("_request.txt");
+    let responses = rec.stored("_response.txt");
+    assert_eq!(requests.len(), 3);
+    assert_eq!(responses.len(), 3);
+    // Every attempt writes under the same key.
+    assert!(requests.iter().all(|(p, _)| *p == requests[0].0));
+    assert!(responses.iter().all(|(p, _)| *p == responses[0].0));
+}
+
+#[tokio::test]
+async fn a_failed_call_still_gets_its_request_record() {
+    let server = serve(|_, _| Reply::Hang).await;
+    let rec = Arc::new(Recorder {
+        request_delay: Duration::from_millis(100),
+        ..Recorder::default()
+    });
+    let client = client(&server.url, &rec)
+        .retry(crate::RetryPolicy::none())
+        .built();
+
+    let err = client
+        .get("/hang")
+        .timeout(Duration::from_millis(50))
+        .audit(AuditConfig::new("t"))
+        .send()
+        .await;
+    assert!(err.is_err());
+    // The record is written by a task of its own.
+    client.flush_audit().await;
+    assert_eq!(rec.stored("_request.txt").len(), 1);
+}
+
+#[tokio::test]
+async fn a_single_piece_is_written_through_write_audit_data() {
+    use bytes::Bytes;
+
+    struct Probe {
+        data: Mutex<Vec<Vec<u8>>>,
+        owned: AtomicBool,
+    }
+    struct ProbeAuditor(Arc<Probe>);
+    impl Auditor for ProbeAuditor {
+        fn write_audit_data(
+            &self,
+            _path: &str,
+            data: &[u8],
+        ) -> BoxFuture<'static, Result<(), APIClientError>> {
+            self.0.data.lock().expect("lock").push(data.to_vec());
+            async { Ok(()) }.boxed()
+        }
+
+        fn write_audit_owned(
+            &self,
+            _path: &str,
+            _data: Vec<u8>,
+        ) -> BoxFuture<'static, Result<(), APIClientError>> {
+            self.0.owned.store(true, Ordering::SeqCst);
+            async { Ok(()) }.boxed()
+        }
+    }
+
+    let probe = Arc::new(Probe {
+        data: Mutex::new(Vec::new()),
+        owned: AtomicBool::new(false),
+    });
+    let auditor = ProbeAuditor(probe.clone());
+    auditor
+        .write_audit_chunks("p", vec![Bytes::from_static(b"one piece")])
+        .await
+        .expect("write");
+    assert_eq!(
+        *probe.data.lock().expect("lock"),
+        vec![b"one piece".to_vec()]
+    );
+    assert!(!probe.owned.load(Ordering::SeqCst));
+
+    // Several pieces are joined and take the owned route.
+    auditor
+        .write_audit_chunks(
+            "p",
+            vec![Bytes::from_static(b"a"), Bytes::from_static(b"b")],
+        )
+        .await
+        .expect("write");
+    assert!(probe.owned.load(Ordering::SeqCst));
+}
+
+#[test]
+fn an_auditor_does_not_stream_bodies_unless_it_says_so() {
+    let rec = Arc::new(Recorder::default());
+    assert!(!Handle(rec).streams_bodies("s3://bucket/key"));
+}
+
+#[tokio::test]
+async fn the_head_record_redacts_credentials_and_cookies() {
+    let body = "x".repeat(100);
+    let server = serve(move |_, _| {
+        Reply::raw(response(
+            "200 OK",
+            &[
+                ("Set-Cookie", "sid=cookie-secret; HttpOnly"),
+                ("Set-Cookie", "other=second-secret"),
+                ("Authorization", "Bearer token-secret"),
+                ("X-Plain", "visible"),
+            ],
+            &body,
+        ))
+    })
+    .await;
+    let rec = Arc::new(Recorder::default());
+    let client = client(&server.url, &rec).audit_body_limit(10).built();
+    call(&client, AuditConfig::new("t")).await;
+    settle(&client).await;
+    let record = rec.text("_response_partial.txt");
+    assert!(!record.contains("secret"), "{record}");
+    assert_eq!(
+        record.matches("set-cookie: <redacted>\n").count(),
+        2,
+        "{record}"
+    );
+    assert!(record.contains("authorization: <redacted>\n"), "{record}");
+    assert!(record.contains("x-plain: visible\n"), "{record}");
+    assert!(record.contains("content-length: 100\n"), "{record}");
+}
+
+/// The replies that carry no body, however the head describes it.
+#[tokio::test]
+async fn a_response_without_a_body_gets_an_empty_record_without_being_read() {
+    let cases: [(&str, &str, &str); 4] = [
+        (
+            "HEAD",
+            "/",
+            "HTTP/1.1 200 OK\r\nContent-Length: 500\r\nConnection: close\r\n\r\n",
+        ),
+        (
+            "GET",
+            "/",
+            "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n",
+        ),
+        (
+            "GET",
+            "/",
+            "HTTP/1.1 304 Not Modified\r\nContent-Length: 500\r\nConnection: close\r\n\r\n",
+        ),
+        (
+            "GET",
+            "/",
+            "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        ),
+    ];
+    for (method, path, head) in cases {
+        let url = raw_server(move |s| async move { reply(s, head, b"").await }).await;
+        let rec = Arc::new(Recorder::default());
+        let client = client(&url, &rec).built();
+        let builder = if method == "HEAD" {
+            client.head(path)
+        } else {
+            client.get(path)
+        };
+        let resp = builder
+            .audit(AuditConfig::new("t"))
+            .send()
+            .await
+            .expect("send");
+        // Held, never read.
+        settle(&client).await;
+        let stored = rec.stored("_response.txt");
+        assert_eq!(stored.len(), 1, "{head}");
+        assert!(stored[0].1.is_empty(), "{head}");
+        assert_eq!(rec.stored("_response_partial.txt").len(), 0, "{head}");
+        drop(resp);
+    }
+}
+
+#[tokio::test]
+async fn flush_audit_returns_at_once_with_nothing_in_flight() {
+    let server = serve(|_, _| ok("x")).await;
+    let rec = Arc::new(Recorder::default());
+    let client = client(&server.url, &rec).built();
+    tokio::time::timeout(Duration::from_millis(100), client.flush_audit())
+        .await
+        .expect("flush waited");
+}
+
+#[tokio::test]
+async fn without_an_auditor_the_body_passes_through() {
+    let server = serve(|_, _| ok("plain")).await;
+    let client = APIClient::new(&server.url).built();
+    let (got, _) = call_bytes(&client, AuditConfig::new("t")).await;
+    assert_eq!(got, b"plain");
+    settle(&client).await;
+}
+
+#[tokio::test]
+async fn a_muted_response_is_not_wrapped_and_is_not_stored() {
+    let url = raw_server(|s| send_pieces(s, 10, 512, Duration::from_millis(1), true)).await;
+    let rec = Arc::new(Recorder::default());
+    let client = client(&url, &rec).audit_body_limit(100).built();
+    let (got, _) = call(&client, AuditConfig::new("t").mute_response()).await;
+    assert_eq!(got, 5120);
+    settle(&client).await;
+    assert_eq!(rec.stored("_request.txt").len(), 1);
+    assert_eq!(rec.stored("_response.txt").len(), 0);
+    assert_eq!(rec.stored("_response_partial.txt").len(), 0);
+}

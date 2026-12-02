@@ -54,11 +54,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     println!("Request finished with status: {}", response.status());
 
+    // The response record is written once the body has been read; without this
+    // it is stored as `response_partial`.
+    let body = response.bytes().await?;
+    println!("Read {} bytes of the response body.", body.len());
+
     // 4. Muted response body example (useful for streaming or large payloads)
     println!("\nSending another request with muted response body audit...");
     let muted_audit = AuditConfig::new("muted-audit").mute_response();
 
     let _ = client.get("/get").audit(muted_audit).send().await?;
+
+    // 5. Audit writes run in the background; wait for them before exiting.
+    client.flush_audit().await;
 
     Ok(())
 }

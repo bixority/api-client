@@ -1,4 +1,4 @@
-use crate::{APIClient, APIClientBuilder, APIClientError, Headers, Method};
+use crate::{APIClient, APIClientBuilder};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
@@ -6,64 +6,64 @@ use tokio_rustls::TlsAcceptor;
 
 const MIB: u32 = 1024 * 1024;
 
+fn base() -> APIClientBuilder {
+    APIClientBuilder::new("https://example.com")
+}
+
 #[test]
 fn idle_cap_defaults_to_max_concurrent() {
-    let b = APIClientBuilder::new("https://example.com");
+    let b = base();
     assert_eq!(b.effective_pool_max_idle_per_host(), Some(10));
 
-    let b = APIClientBuilder::new("https://example.com").max_concurrent(Some(3));
+    let b = base().max_concurrent(Some(3));
     assert_eq!(b.effective_pool_max_idle_per_host(), Some(3));
 
-    let b = APIClientBuilder::new("https://example.com").max_concurrent(None);
+    let b = base().max_concurrent(None);
     assert_eq!(b.effective_pool_max_idle_per_host(), None);
 
-    let b = APIClientBuilder::new("https://example.com").pool_max_idle_per_host(5);
+    let b = base().pool_max_idle_per_host(5);
     assert_eq!(b.effective_pool_max_idle_per_host(), Some(5));
 }
 
 #[test]
 fn http2_window_defaults_from_max_concurrent() {
-    let b = APIClientBuilder::new("https://example.com");
+    let b = base();
     assert_eq!(b.effective_http2_connection_window(), Some(12 * 2 * MIB));
 
-    let b = APIClientBuilder::new("https://example.com").max_concurrent(Some(0));
+    let b = base().max_concurrent(Some(0));
     assert_eq!(b.effective_http2_connection_window(), Some(2 * 2 * MIB));
 }
 
 #[test]
 fn http2_window_is_clamped() {
-    let b = APIClientBuilder::new("https://example.com").max_concurrent(Some(100_000));
+    let b = base().max_concurrent(Some(100_000));
     assert_eq!(b.effective_http2_connection_window(), Some(i32::MAX as u32));
 
-    let b = APIClientBuilder::new("https://example.com").max_concurrent(Some(usize::MAX));
+    let b = base().max_concurrent(Some(usize::MAX));
     assert_eq!(b.effective_http2_connection_window(), Some(i32::MAX as u32));
 }
 
 #[test]
 fn http2_window_none_without_limit_and_overridable() {
-    let b = APIClientBuilder::new("https://example.com").max_concurrent(None);
+    let b = base().max_concurrent(None);
     assert_eq!(b.effective_http2_connection_window(), None);
 
-    let b = APIClientBuilder::new("https://example.com")
-        .max_concurrent(None)
-        .http2_connection_window(MIB);
+    let b = base().max_concurrent(None).http2_connection_window(MIB);
     assert_eq!(b.effective_http2_connection_window(), Some(MIB));
 
-    let b = APIClientBuilder::new("https://example.com").http2_connection_window(MIB);
+    let b = base().http2_connection_window(MIB);
     assert_eq!(b.effective_http2_connection_window(), Some(MIB));
 }
 
 #[test]
 fn http2_window_is_not_applied_with_http1_only() {
-    let b = APIClientBuilder::new("https://example.com")
-        .http2_connection_window(MIB)
-        .http1_only();
+    let b = base().http2_connection_window(MIB).http1_only();
     assert_eq!(b.effective_http2_connection_window(), None);
 }
 
 #[test]
 fn connect_and_read_timeout_defaults() {
-    let b = APIClientBuilder::new("https://example.com");
+    let b = base();
     assert_eq!(b.connect_timeout_secs, 10);
     assert_eq!(b.read_timeout, None);
 
@@ -112,22 +112,8 @@ async fn negotiated_alpn(
 
     // The server ends the connection after the handshake, so the request
     // itself is expected to fail; only the negotiated protocol matters.
-    let _ = request(&client).await;
+    let _ = client.post("/").send().await;
     Ok(server.await??)
-}
-
-#[cfg(feature = "audit-core")]
-async fn request(client: &APIClient) -> Result<crate::HttpResponse, APIClientError> {
-    client
-        .request("/", Method::Post, Headers::new(), None, None, None)
-        .await
-}
-
-#[cfg(not(feature = "audit-core"))]
-async fn request(client: &APIClient) -> Result<crate::HttpResponse, APIClientError> {
-    client
-        .request("/", Method::Post, Headers::new(), None, None)
-        .await
 }
 
 #[tokio::test]
@@ -143,4 +129,26 @@ async fn client_negotiates_http1_with_http1_only() -> Result<(), Box<dyn std::er
         Some(b"http/1.1".to_vec())
     );
     Ok(())
+}
+
+/// The `send()` future must be `Send` (checked at compile time), so that a
+/// caller can spawn it. Its size is printed with `--nocapture`.
+#[test]
+fn send_future_is_send() {
+    fn assert_send<T: Send>(_: &T) {}
+
+    let client = APIClient::new("http://localhost")
+        .build()
+        .expect("a client builds");
+    let fut = client.get("/x").send();
+    assert_send(&fut);
+    let size = std::mem::size_of_val(&fut);
+    println!("send() future size: {size} bytes");
+    // A ceiling, so that a layer that holds the request across an await
+    // (an `async fn` taking `HttpRequest` by value) shows up. Measured in
+    // a debug build: 2048 with all features, 1800 without.
+    #[cfg(feature = "audit-core")]
+    assert!(size <= 2304, "send() future grew to {size} bytes");
+    #[cfg(not(feature = "audit-core"))]
+    assert!(size <= 1950, "send() future grew to {size} bytes");
 }

@@ -1,4 +1,4 @@
-use super::support::{Reply, ok, serve};
+use crate::unit_tests::support::{Reply, ok, serve};
 use crate::{APIClient, APIClientError, Headers, RetryPolicy};
 use futures::StreamExt;
 use std::time::{Duration, Instant};
@@ -18,6 +18,20 @@ async fn query_pairs_are_appended_in_order_with_duplicates() -> TestResult {
     assert_eq!(response.status().as_u16(), 200);
     let line = server.request(0).lines().next().unwrap_or("").to_owned();
     assert_eq!(line, "GET /p?a=1&b=2&a=3+4 HTTP/1.1");
+    Ok(())
+}
+
+#[tokio::test]
+async fn query_pairs_follow_a_query_in_the_uri_and_are_encoded() -> TestResult {
+    let server = serve(|_, _| ok("ok")).await;
+    let client = APIClient::new(&server.url).build()?;
+    client
+        .get(String::from("/p?x=1"))
+        .query([("k&=", "v w"), ("e", "")])
+        .send()
+        .await?;
+    let line = server.request(0).lines().next().unwrap_or("").to_owned();
+    assert_eq!(line, "GET /p?x=1&k%26%3D=v+w&e= HTTP/1.1");
     Ok(())
 }
 
@@ -43,7 +57,7 @@ async fn headers_are_merged_and_header_replaces() -> TestResult {
     client
         .get("/")
         .header("x-one", "old")
-        .headers(&Headers::new().insert("x-two", "2"))
+        .headers(Headers::new().insert("x-two", "2"))
         .header("x-one", "new")
         .send()
         .await?;
@@ -51,6 +65,27 @@ async fn headers_are_merged_and_header_replaces() -> TestResult {
     assert!(req.contains("x-one: new\r\n"));
     assert!(!req.contains("x-one: old"));
     assert!(req.contains("x-two: 2\r\n"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn headers_set_first_are_kept_whole_and_a_later_header_replaces() -> TestResult {
+    let server = serve(|_, _| ok("ok")).await;
+    let client = APIClient::new(&server.url).build()?;
+    client
+        .get("/")
+        .headers(
+            Headers::new()
+                .insert("x-one", "1")
+                .authorization_bearer("tok"),
+        )
+        .header("x-one", "new")
+        .send()
+        .await?;
+    let req = server.request(0).to_ascii_lowercase();
+    assert!(req.contains("x-one: new\r\n"));
+    assert!(!req.contains("x-one: 1"));
+    assert!(req.contains("authorization: bearer tok\r\n"));
     Ok(())
 }
 

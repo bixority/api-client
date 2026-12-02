@@ -1,65 +1,41 @@
-use crate::cookies::CookieJar;
-use crate::types::{HttpRequest, Method};
+use crate::types::Method;
 use bytes::Bytes;
-use reqwest::header::{
-    AUTHORIZATION, HeaderMap, HeaderName, HeaderValue, PROXY_AUTHORIZATION, SET_COOKIE,
-};
-use url::Url;
+use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderName, HeaderValue, PROXY_AUTHORIZATION};
 
 /// What a credential is replaced with in an audited request.
 pub const REDACTED: &str = "<redacted>";
 
 /// Whether a header's value is a credential: `Authorization`,
 /// `Proxy-Authorization`, or any value marked sensitive.
-fn is_credential(name: &HeaderName, value: &HeaderValue) -> bool {
+pub(super) fn is_credential(name: &HeaderName, value: &HeaderValue) -> bool {
     value.is_sensitive() || name == AUTHORIZATION || name == PROXY_AUTHORIZATION
 }
 
-/// Whether `c` can appear in a shell word without quoting.
-const fn is_safe_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/' | ':' | '=' | '@' | ',' | '+')
+/// Whether `b` can appear in a shell word without quoting.
+const fn is_safe_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric()
+        || matches!(
+            b,
+            b'_' | b'-' | b'.' | b'/' | b':' | b'=' | b'@' | b',' | b'+'
+        )
 }
 
 /// POSIX-shell-quote a string.
 #[must_use]
 pub fn shell_quote(s: &str) -> String {
-    if s.is_empty() {
-        return "''".to_string();
-    }
-    let safe = s.chars().all(|c| {
-        c.is_ascii_alphanumeric()
-            || matches!(c, '_' | '-' | '.' | '/' | ':' | '=' | '@' | ',' | '+')
-    });
-    if safe {
-        return s.to_string();
-    }
     let mut out = String::with_capacity(s.len() + 2);
-    out.push('\'');
-    for ch in s.chars() {
-        if ch == '\'' {
-            out.push_str(r"'\''");
-        } else {
-            out.push(ch);
-        }
-    }
-    out.push('\'');
+    push_quoted(&mut out, &[s]);
     out
 }
 
-/// Append `parts` (concatenated) to `out`, POSIX-shell-quoted exactly as
-/// [`shell_quote`] would quote the concatenation.
+/// Append `parts` (concatenated) to `out`, POSIX-shell-quoted: as is when every
+/// byte is safe, otherwise in single quotes. [`shell_quote`] is this for one part.
 fn push_quoted(out: &mut String, parts: &[&str]) {
     if parts.iter().all(|p| p.is_empty()) {
         out.push_str("''");
         return;
     }
-    let safe = parts.iter().all(|p| {
-        p.chars().all(|c| {
-            c.is_ascii_alphanumeric()
-                || matches!(c, '_' | '-' | '.' | '/' | ':' | '=' | '@' | ',' | '+')
-        })
-    });
-    if safe {
+    if parts.iter().all(|p| p.bytes().all(is_safe_byte)) {
         for p in parts {
             out.push_str(p);
         }
@@ -87,9 +63,12 @@ fn curl_head(
     cookies: Option<&str>,
     extra: usize,
 ) -> String {
-    let method = method.to_string();
+    let method = method.as_str();
     let mut cap = "curl -i -X ".len() + method.len() + 1 + url.len() + 2 + extra;
     for (name, value) in headers {
+        // `REDACTED` stands in for a credential. For any other value the same
+        // bytes are room for three escaped single quotes (3 extra bytes
+        // each), so a quote in a header does not grow the buffer.
         cap += " -H ".len() + name.as_str().len() + 2 + value.len() + 2 + REDACTED.len();
     }
     if let Some(c) = cookies {
@@ -98,7 +77,7 @@ fn curl_head(
 
     let mut out = String::with_capacity(cap);
     out.push_str("curl -i -X ");
-    out.push_str(&method);
+    out.push_str(method);
     out.push(' ');
     push_quoted(&mut out, &[url]);
 
@@ -176,7 +155,7 @@ fn for_each_span(text: &str, mut span: impl FnMut(std::ops::Range<usize>, bool))
 /// Their concatenation is byte-identical to `request_to_curl(..)`, except for
 /// a body that is not valid UTF-8: the log line shows only its size, while the
 /// stored one keeps the body, lossily converted (each invalid sequence becomes
-/// U+FFFD) in windows of at most [`WINDOW`] bytes.
+/// U+FFFD) in windows of at most `WINDOW` bytes.
 ///
 /// Everything before the body is one owned piece. A valid UTF-8 body is not
 /// copied: it is returned as zero-copy slices of `body` (cut at each single
@@ -205,7 +184,7 @@ pub fn request_to_curl_chunks(
 
     if text.is_empty() {
         chunks.push(Bytes::from_static(b"''"));
-    } else if text.chars().all(is_safe_char) {
+    } else if text.bytes().all(is_safe_byte) {
         chunks.push(body.clone());
     } else {
         // Spans of at least ZERO_COPY_MIN bytes are shared with the body.
@@ -313,67 +292,32 @@ pub fn pretty_body(body: &[u8]) -> String {
         .unwrap_or_else(|| String::from_utf8_lossy(body).into_owned())
 }
 
-/// The most a body is parsed and pretty-printed for the log.
-const PRETTY_MAX: usize = 256 * 1024;
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-/// A response body as it is logged: valid JSON of at most `PRETTY_MAX` bytes
-/// pretty-printed, other valid UTF-8 as is, anything else as a size.
-pub(crate) fn log_body(body: &[u8]) -> std::borrow::Cow<'_, str> {
-    use std::borrow::Cow;
-    match std::str::from_utf8(body) {
-        Ok(_) if body.len() <= PRETTY_MAX => Cow::Owned(pretty_body(body)),
-        Ok(text) => Cow::Borrowed(text),
-        Err(_) => Cow::Owned(format!("<{} bytes, not UTF-8>", body.len())),
+    /// A few single quotes in a header value must fit the pre-sized head:
+    /// a grown buffer would be copied and, on the store path, kept whole.
+    #[test]
+    fn curl_head_has_room_for_quotes_in_a_header() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "content-disposition",
+            HeaderValue::from_static("attachment; filename='a.txt'"),
+        );
+        let head = curl_head("https://example.com/x", Method::Get, &headers, None, 0);
+        assert!(head.contains(r"filename='\''a.txt'\''"), "{head}");
+        let cap = "curl -i -X ".len()
+            + Method::Get.as_str().len()
+            + 1
+            + "https://example.com/x".len()
+            + 2
+            + " -H ".len()
+            + "content-disposition".len()
+            + 2
+            + "attachment; filename='a.txt'".len()
+            + 2
+            + REDACTED.len();
+        assert_eq!(head.capacity(), cap, "the head was reallocated");
     }
-}
-
-/// The response head as a record: the status line, the headers (a credential
-/// header and every `set-cookie` value as [`REDACTED`]), a blank line and
-/// `tail`.
-pub(crate) fn head_record(
-    version: reqwest::Version,
-    status: reqwest::StatusCode,
-    headers: &HeaderMap,
-    tail: &str,
-) -> String {
-    use std::fmt::Write as _;
-    let mut out = String::with_capacity(64 + tail.len() + headers.len() * 48);
-    let _ = writeln!(out, "{version:?} {status}");
-    for (name, value) in headers {
-        out.push_str(name.as_str());
-        out.push_str(": ");
-        if name == SET_COOKIE || is_credential(name, value) {
-            out.push_str(REDACTED);
-        } else {
-            out.push_str(&String::from_utf8_lossy(value.as_bytes()));
-        }
-        out.push('\n');
-    }
-    out.push('\n');
-    out.push_str(tail);
-    out.push('\n');
-    out
-}
-
-/// What the head-only record says of the body: its length, when known.
-pub(crate) fn not_audited_note(content_length: Option<u64>) -> String {
-    content_length.map_or_else(
-        || "[body not audited: unknown length]".to_owned(),
-        |n| format!("[body not audited: content-length {n}]"),
-    )
-}
-
-pub(crate) fn build_curl(req: &HttpRequest, cookies: Option<&str>) -> String {
-    request_to_curl(
-        req.url.as_str(),
-        req.method,
-        &req.headers,
-        req.body.as_deref(),
-        cookies,
-    )
-}
-
-pub(crate) fn cookie_header_for(jar: &CookieJar, url: &Url) -> Option<String> {
-    let header = jar.cookie_header(url)?;
-    header.to_str().ok().map(str::to_owned)
 }

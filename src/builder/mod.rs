@@ -1,17 +1,18 @@
 #[cfg(feature = "audit-core")]
-use crate::audit::{AuditLayer, Auditor};
+mod audit;
+
+#[cfg(feature = "audit-core")]
+use self::audit::AuditSettings;
+#[cfg(feature = "audit-core")]
+use crate::audit::AuditLayer;
 use crate::cookies::CookieJar;
-use crate::req::ReqwestService;
 use crate::retry::RetryPolicy;
+use crate::transport::Transport;
 use crate::types::APIClientError;
 use crate::{APIClient, ClientInner};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Semaphore;
-use tower::ServiceBuilder;
-use tower::util::BoxCloneSyncService;
-#[cfg(feature = "audit-core")]
-use tracing::debug;
 
 /// Builder for [`APIClient`].
 #[derive(Clone)]
@@ -30,13 +31,7 @@ pub struct APIClientBuilder {
     #[cfg(test)]
     pub(crate) root_certificates: Vec<reqwest::Certificate>,
     #[cfg(feature = "audit-core")]
-    pub(crate) auditor: Option<Arc<dyn Auditor>>,
-    /// `None`: not set, so twice `max_concurrent`.
-    #[cfg(feature = "audit-core")]
-    #[allow(clippy::option_option)]
-    pub(crate) audit_write_limit: Option<Option<usize>>,
-    #[cfg(feature = "audit-core")]
-    pub(crate) audit_body_limit: u64,
+    pub(crate) audit: AuditSettings,
 }
 
 impl APIClientBuilder {
@@ -64,11 +59,7 @@ impl APIClientBuilder {
             #[cfg(test)]
             root_certificates: Vec::new(),
             #[cfg(feature = "audit-core")]
-            auditor: None,
-            #[cfg(feature = "audit-core")]
-            audit_write_limit: None,
-            #[cfg(feature = "audit-core")]
-            audit_body_limit: 4 * 1024 * 1024,
+            audit: AuditSettings::default(),
         }
     }
 
@@ -170,48 +161,6 @@ impl APIClientBuilder {
         self
     }
 
-    /// Set the auditor for request logging.
-    #[cfg(feature = "audit-core")]
-    #[must_use]
-    pub fn with_auditor(mut self, auditor: Arc<dyn Auditor>) -> Self {
-        debug!("API client auditor is set");
-        self.auditor = Some(auditor);
-        self
-    }
-
-    /// Limit how many audit records are written at once, across all calls of
-    /// the client. The default is twice `max_concurrent`; `None` is no limit.
-    /// A response body stored with
-    /// [`AuditConfig::tee_response`](crate::AuditConfig::tee_response) is not
-    /// counted, only its `response_partial` record is.
-    /// A write waits for a slot without holding a concurrency permit.
-    #[cfg(feature = "audit-core")]
-    #[must_use]
-    pub const fn audit_write_limit(mut self, limit: Option<usize>) -> Self {
-        self.audit_write_limit = Some(limit);
-        self
-    }
-
-    /// Set the largest response body, in bytes, that is read whole to be
-    /// audited. The default is 4 MiB.
-    ///
-    /// The decision is made from the response head: a body with a
-    /// `Content-Length` up to the limit is buffered and audited as received. A
-    /// longer one, or one without a `Content-Length`, is not buffered: the
-    /// caller gets it as a stream, and the audit stores a head-only record
-    /// (status, headers without credentials, and a note of the length), or the
-    /// whole body when the request asked for
-    /// [`AuditConfig::tee_response`](crate::AuditConfig::tee_response).
-    ///
-    /// A response that reqwest decompresses (`gzip`, `br`, `zstd`, `deflate`)
-    /// has no `Content-Length` once decoded, so it is never buffered.
-    #[cfg(feature = "audit-core")]
-    #[must_use]
-    pub const fn audit_body_limit(mut self, bytes: u64) -> Self {
-        self.audit_body_limit = bytes;
-        self
-    }
-
     /// The idle connections kept per host: the explicit setting, else the
     /// concurrency limit.
     pub(crate) fn effective_pool_max_idle_per_host(&self) -> Option<usize> {
@@ -265,42 +214,34 @@ impl APIClientBuilder {
 
         #[cfg(feature = "audit-core")]
         let audit_writes = self
-            .audit_write_limit
+            .audit
+            .write_limit
             .unwrap_or_else(|| self.max_concurrent.map(|n| n.saturating_mul(2)))
             .map(|n| Arc::new(Semaphore::new(n.max(1))));
         #[cfg(feature = "audit-core")]
-        let audit_tasks = Arc::new(crate::audit::Tracker::default());
-        let base = ReqwestService::new(client, Some(Duration::from_secs(self.timeout_secs)));
-        #[cfg(feature = "audit-core")]
-        let svc = ServiceBuilder::new()
-            .layer(AuditLayer::new(
+        let transport = Transport::new(
+            client,
+            AuditLayer::new(
                 cookies.clone(),
-                self.auditor.clone(),
+                self.audit.auditor.clone(),
                 audit_writes,
-                self.audit_body_limit,
-                audit_tasks.clone(),
-            ))
-            .service(base);
+                self.audit.body_limit,
+                self.audit.pending_bytes,
+            ),
+        );
         #[cfg(not(feature = "audit-core"))]
-        let svc = ServiceBuilder::new().service(base);
-        let service = BoxCloneSyncService::new(svc);
+        let transport = Transport::new(client);
 
         let inner = Arc::new(ClientInner {
-            service,
+            transport,
             semaphore: self.max_concurrent.map(|n| Arc::new(Semaphore::new(n))),
             cookies,
+            default_timeout: Some(Duration::from_secs(self.timeout_secs)),
             retry: self.retry,
             queue_deadline: self.queue_deadline,
             hold_permit_default: self.hold_permit_until_body_end,
-            #[cfg(feature = "audit-core")]
-            has_auditor: self.auditor.is_some(),
-            #[cfg(feature = "audit-core")]
-            audit_tasks,
         });
 
-        Ok(APIClient {
-            base_url: self.base_url,
-            inner,
-        })
+        Ok(APIClient::from_parts(self.base_url, inner))
     }
 }

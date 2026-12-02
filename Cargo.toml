@@ -9,7 +9,7 @@ license = "GPL-3.0-only"
 name = "api-client"
 readme = "README.md"
 repository = "https://github.com/bixority/api-client"
-version = "0.2.2"
+version = "0.3.0"
 
 [lib]
 name = "api_client"
@@ -26,7 +26,6 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 thiserror = "2.0"
 tokio = { version = "1.54", features = ["sync", "time", "rt"] }
-tower = { version = "0.5", features = ["util"] }
 tracing = "0.1"
 url = "2.5"
 uuid = { version = "1.29", features = ["v4"], optional = true }
@@ -35,13 +34,14 @@ uuid = { version = "1.29", features = ["v4"], optional = true }
 # The Azurite integration test writes the audit log to `az://`, a backend that
 # `audit` does not link.
 object-storage-client = { version = "0.4.15", registry = "bixority-codeberg", default-features = false, features = ["azure"] }
-mockall = "0.15"
-predicates = { version = "3.1", features = ["regex"] }
 rcgen = "0.14"
 rustls = "0.23"
 tempfile = "3"
 tokio = { version = "1.54", features = ["macros", "rt-multi-thread", "net", "io-util", "time"] }
 tokio-rustls = "0.26"
+# Benchmark and heap test only: gzip test bodies and heap counting.
+flate2 = "1"
+peak_alloc = "0.3"
 testcontainers = { version = "0.28", default-features = false, features = ["aws-lc-rs"] }
 
 [features]
@@ -63,9 +63,17 @@ audit-aws-profile = ["audit", "object-storage-client/aws-profile"]
 name = "audit"
 required-features = ["audit"]
 
+[[bench]]
+name = "audit_perf"
+harness = false
+required-features = ["audit-core"]
+
+[[test]]
+name = "heap"
+required-features = ["audit-core"]
+
 [[test]]
 name = "integration"
-path = "tests/integration/main.rs"
 required-features = ["audit"]
 
 [lints.rust]
@@ -78,11 +86,6 @@ pedantic = { level = "warn", priority = -1 }
 nursery = { level = "warn", priority = -1 }
 unwrap_used = "deny"
 needless_for_each = { level = "allow", priority = 1 }
-
-[profile.dev]
-debug = true
-incremental = true
-opt-level = 0
 
 # Applies only to builds of this repository, never to crates that depend on it.
 [profile.release]

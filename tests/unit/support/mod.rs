@@ -1,5 +1,11 @@
-//! A raw TCP HTTP/1.1 server for tests: one request per connection, replies
-//! chosen by a handler.
+//! Test support: a raw TCP HTTP/1.1 server that answers by a handler ([`serve`]),
+//! raw servers that drive a connection by hand (`raw`), and one recording
+//! auditor (`recorder`).
+
+#[cfg(feature = "audit-core")]
+pub mod raw;
+#[cfg(feature = "audit-core")]
+pub mod recorder;
 
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -8,29 +14,39 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
+pub type TestResult = Result<(), Box<dyn std::error::Error>>;
+
 pub enum Reply {
-    /// Send these bytes at once.
-    Raw(String),
     /// Send these bytes after the delay.
-    After(Duration, String),
+    After(Duration, Vec<u8>),
     /// Never answer.
     Hang,
 }
 
-pub fn ok(body: &str) -> Reply {
-    Reply::Raw(response("200 OK", &[], body))
+impl Reply {
+    /// Send these bytes at once.
+    pub fn raw(bytes: impl Into<Vec<u8>>) -> Self {
+        Self::After(Duration::ZERO, bytes.into())
+    }
 }
 
-pub fn response(status: &str, headers: &[(&str, &str)], body: &str) -> String {
-    let mut out = format!(
+pub fn ok(body: impl AsRef<[u8]>) -> Reply {
+    Reply::raw(response("200 OK", &[], body))
+}
+
+/// A complete response with a `Content-Length` and `Connection: close`.
+pub fn response(status: &str, headers: &[(&str, &str)], body: impl AsRef<[u8]>) -> Vec<u8> {
+    let body = body.as_ref();
+    let mut head = format!(
         "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n",
         body.len()
     );
     for (k, v) in headers {
-        let _ = write!(out, "{k}: {v}\r\n");
+        let _ = write!(head, "{k}: {v}\r\n");
     }
-    out.push_str("\r\n");
-    out.push_str(body);
+    head.push_str("\r\n");
+    let mut out = head.into_bytes();
+    out.extend_from_slice(body);
     out
 }
 
@@ -97,17 +113,13 @@ pub async fn serve(handler: impl Fn(usize, &str) -> Reply + Send + Sync + 'stati
                 let reply = handler(n, &req);
                 requests.lock().expect("lock").push(req);
                 match reply {
-                    Reply::Raw(s) => {
-                        let _ = stream.write_all(s.as_bytes()).await;
+                    Reply::After(d, bytes) => {
+                        if !d.is_zero() {
+                            tokio::time::sleep(d).await;
+                        }
+                        let _ = stream.write_all(&bytes).await;
                         let _ = stream.flush().await;
                         // Keep the socket open until the client is done.
-                        let mut rest = Vec::new();
-                        let _ = stream.read_to_end(&mut rest).await;
-                    }
-                    Reply::After(d, s) => {
-                        tokio::time::sleep(d).await;
-                        let _ = stream.write_all(s.as_bytes()).await;
-                        let _ = stream.flush().await;
                         let mut rest = Vec::new();
                         let _ = stream.read_to_end(&mut rest).await;
                     }

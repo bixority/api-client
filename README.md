@@ -1,10 +1,10 @@
 # api-client
 
-An HTTP API client for Rust built on `reqwest` and a Tower service stack.
+An HTTP API client for Rust built on `reqwest`.
 
 ## Features
 
-- **Audit Tower Layer**: An optional layer (`audit-core`) that logs requests as `curl` commands and pretty-prints
+- **Audit**: An optional layer (`audit-core`) that logs requests as `curl` commands and pretty-prints
   JSON responses. Credentials (`Authorization`, `Proxy-Authorization` and any header marked sensitive) are written as
   `<redacted>`, keeping their scheme; retry and error log lines leave out the URL's query.
 - **Custom & S3 Auditors**: The `Auditor` trait for your own backend, and `ObjectStorageAuditor` (`audit`) for
@@ -78,7 +78,8 @@ default allocator is slow under concurrent load. This library does not set one.
 When using the `audit` feature with `ObjectStorageAuditor`, connection settings and S3 credentials are automatically 
 loaded from environment variables:
 
-- `API_CLIENT_AUDIT_PATH`: Root path for audit log storage (loaded into `AuditConfig`).
+- `API_CLIENT_AUDIT_PATH`: Root path for audit log storage (loaded into `AuditConfig`). It is read once, when the first
+  `AuditConfig` is made; a change after that is ignored.
 - `S3_ENDPOINT` (or `AWS_ENDPOINT_URL_S3`, `AWS_ENDPOINT`, `AWS_ENDPOINT_URL`): Custom endpoint URL for S3 or 
 S3-compatible storage (e.g., `http://localhost:3900` for Garage).
 - `S3_ACCESS_KEY_ID` (or `AWS_ACCESS_KEY_ID`): Access key ID / username.
@@ -171,15 +172,36 @@ The client includes an auditing layer that captures:
    no audit name) the status and body go to `tracing` at `DEBUG`: JSON up to 256 KiB pretty-printed, other
    UTF-8 as is, and a body that is not UTF-8 as `<N bytes, not UTF-8>`.
 
-A response body is read whole for the audit only when its head says it is small: a `Content-Length` up to
-`APIClientBuilder::audit_body_limit` (default 4 MiB). A longer body, or one without a `Content-Length` (chunked, or
-decoded from `gzip`, `br`, `zstd` or `deflate`, which reqwest decompresses transparently), is not buffered and
-the caller gets it as a stream. Its record is then head-only: the status line, the headers (credentials and
-`set-cookie` values replaced by `<redacted>`) and `[body not audited: content-length N]` or
-`[body not audited: unknown length]`. With `AuditConfig::tee_response()` the whole body is stored instead, as the
-caller reads it (through `Auditor::write_audit_stream`, with 8 chunks of backpressure); if the body ends early nothing
-is stored under `response`, and a `response_partial` head record notes the bytes seen. Call
-`APIClient::flush_audit().await` before shutdown to wait for such writes.
+The response reaches the caller at once, whatever its size. The audit reads a copy of the body in a separate task.
+A body up to `APIClientBuilder::audit_body_limit` (default 4 MiB) is collected and stored under `response`, exactly as
+received (for a compressed body, as decoded), whether or not its length was known up front. A body that turns out
+longer is stored whole when the auditor streams bodies (`Auditor::streams_bodies`, true for object storage paths that
+are not HTTP), through `Auditor::write_audit_stream`. Otherwise a `response_partial` record is stored with the head
+(credentials and `set-cookie` values replaced by `<redacted>`) and a note that the auditor does not stream.
+A response with no body (HEAD, 204, 304, `Content-Length: 0`) gets an empty `response` record.
+
+Nothing is dropped for load. Audit memory is bounded: all audits of a client together hold at most
+`APIClientBuilder::audit_pending_bytes` (default 64 MiB), which also caps `audit_body_limit`. A streamed response has
+no limit of its own: one slow download can fill the whole budget, and other calls then wait for that store as well.
+With a store that keeps up, no caller waits. When the memory is full, `send()` or the read of a body waits until the store has made room, and then
+only for that: the caller is slowed to the rate of the store, and no record is lost. A body that may be collected
+reserves its room chunk by chunk, so a slow body holds what it has received, not `audit_body_limit`. For an auditor
+that does not stream, it first promises the most it may collect (its `Content-Length`, or `audit_body_limit` when the
+length is unknown) against a budget as large as `audit_pending_bytes` that holds no memory, so that bodies that are
+read never wait for each other: at most `audit_pending_bytes / audit_body_limit` bodies of unknown length are collected
+at once, and a further one waits for a promise before its first chunk, holding nothing and delaying no request. For
+one that streams, a body that finds no room after it started is streamed to the store from there on instead of
+waiting. If the caller drops the body early, only a `response_partial` record (`[body incomplete: N bytes seen]`) is
+stored. Known limit: a task that keeps responses it has not read to the end, or has read half of, while it reads
+another can wait forever when they have taken all of `audit_pending_bytes`; read or drop a response before relying on
+another one. Audit writes are asynchronous: call `APIClient::flush_audit().await` before shutdown, and before reading
+stored records in tests.
+
+A retryable status (such as 503) has its body read to the end before the next attempt, so its audit record is
+complete (an over-limit body is stored whole by an auditor that streams); a read error in that body is ignored and the
+retry goes ahead.
+The attempts of a request share their keys, so the audit write of each attempt waits, in the background, for the one
+before it: the last attempt's record is the one that stays.
 
 A request with no `AuditConfig` is not audited at all. The record of the request is written while the call is in
 flight, and the concurrency permit is released before the response record is written. Records are written under a
@@ -254,7 +276,7 @@ let client = APIClient::new("https://api.example.com".to_string())
 
 ### Background writes
 
-`BackgroundAuditor` wraps any auditor and writes in the background, so a slow store never delays a request:
+`BackgroundAuditor` wraps any auditor and writes in the background, so a slow store does not delay a request, until its queue is full:
 
 ```rust
 use api_client::{APIClient, BackgroundAuditor, BackgroundOptions};
@@ -270,11 +292,13 @@ let client = APIClient::new("https://api.example.com")
 background.flush().await; // before a clean shutdown
 ```
 
-Records wait in a queue bounded by bytes (default 64 MiB); one that does not fit is dropped and counted
-(`dropped()`). 16 writers run at once and each write gets 30 s (`timed_out()`); see `BackgroundOptions`. The trade-offs:
+Records wait in a queue bounded by bytes (default 64 MiB); one that does not fit waits for room, as the client's own
+audit memory does, so nothing is dropped for load. 16 writers run at once and each write gets 30 s (`timed_out()`, the
+guard against a store that hangs); see `BackgroundOptions`. The trade-offs:
 records still queued are lost if the process is killed, the request record is no longer stored before the request is
-sent, and the records of retried `GET` attempts may land out of order. A teed response body
-(`AuditConfig::tee_response`) is passed to the inner auditor directly.
+sent, and the records of retried `GET` attempts may land out of order. Streamed response bodies are passed to the
+inner auditor directly. `APIClient::flush_audit` waits for the audit tasks of the client; call
+`BackgroundAuditor::flush` as well to wait for the queued writes.
 
 ### Per-Request Configuration
 
@@ -300,9 +324,10 @@ let response = client
 
 ## Streaming
 
-A response body is buffered for the audit only when its `Content-Length` is within `audit_body_limit` (see Audit
-Logging); larger or unknown-length bodies stream to you with a head-only audit record. To skip the response audit
-altogether, mute it with `AuditConfig::mute_response()`.
+A response body reaches you as it arrives. Its audit is a copy read by a separate task: a body up to
+`audit_body_limit` is stored whole whatever its length, a longer one only through an auditor that streams (see Audit
+Logging). Reading the body waits for the store only when the audit memory is full. To skip the response audit altogether, mute it with
+`AuditConfig::mute_response()`.
 
 ```rust
 use api_client::{APIClient, AuditConfig, Headers, Method};
@@ -337,8 +362,8 @@ client.clear_cookies();
 
 ## Migrating from 0.1
 
-See [CHANGELOG.md](CHANGELOG.md) for the changes in 0.2.0: the request builder, the changed audit record format, the
-INFO to DEBUG move of the audit logs, and the other breaking changes.
+See [CHANGELOG.md](CHANGELOG.md) for the changes in 0.2.0 and 0.3.0: the request builder, the changed audit record
+format, the INFO to DEBUG move of the audit logs, and the other breaking changes.
 
 ## License
 

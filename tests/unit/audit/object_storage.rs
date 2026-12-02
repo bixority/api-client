@@ -1,6 +1,5 @@
 use crate::APIClient;
 use crate::audit::{Auditor, ObjectStorageAuditor};
-use crate::types::{AuditConfig, AuditMetadata, Method};
 use std::sync::Arc;
 
 #[tokio::test]
@@ -34,20 +33,11 @@ fn test_object_storage_auditor_usage_pattern() -> Result<(), crate::APIClientErr
 }
 
 #[test]
-fn test_metadata_path_with_object_storage_auditor() {
-    let audit_config = AuditConfig::new("sl_portal").with_path("s3://default/audit");
-    let meta = AuditMetadata::new(
-        audit_config
-            .name
-            .as_deref()
-            .expect("audit name is configured"),
-        "/system/login",
-    )
-    .with_root_path(audit_config.path);
-
-    let meta_path = meta.path(Method::Post, "response");
-
-    assert!(meta_path.starts_with("s3://default/audit/"));
-    assert!(!meta_path.starts_with("s3://default/audit/s3://default/audit/"));
-    assert!(meta_path.contains("/sl_portal/system/login/POST_"));
+fn only_a_backend_that_streams_is_said_to_stream_bodies() {
+    let auditor = ObjectStorageAuditor::new(object_storage_client::ObjectStorageClient::new());
+    assert!(auditor.streams_bodies("s3://bucket/key.txt"));
+    assert!(auditor.streams_bodies("/tmp/audit/key.txt"));
+    // The http(s) backend buffers the whole object.
+    assert!(!auditor.streams_bodies("http://host/key.txt"));
+    assert!(!auditor.streams_bodies("HTTPS://host/key.txt"));
 }
