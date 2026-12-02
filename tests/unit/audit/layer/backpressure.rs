@@ -411,7 +411,9 @@ async fn a_full_budget_holds_a_request_until_the_store_has_made_room() {
 
 /// A caller that stops polling a body that waits for room, but keeps it
 /// (a `timeout` or a `select!` branch that lost), holds up nobody else:
-/// once the store has made room, every other call goes on.
+/// once the store has made room, every other call goes on. The budget is
+/// smaller than the pieces the server's reads grow to, which are cut so that
+/// the kept body is granted at most half of it.
 #[tokio::test]
 async fn a_body_kept_but_not_polled_while_it_waits_for_room_blocks_no_other_call() {
     const TOTAL: usize = 512 * 1024;
@@ -424,7 +426,7 @@ async fn a_body_kept_but_not_polled_while_it_waits_for_room_blocks_no_other_call
     });
     let client = client(&url, &rec)
         .audit_body_limit(1000)
-        .audit_pending_bytes(128 * 1024)
+        .audit_pending_bytes(32 * 1024)
         .built();
 
     let resp = audited_get(&client, "/big").await;

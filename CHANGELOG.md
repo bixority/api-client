@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.1
+
+### Fixed
+
+- A response body kept but not polled while it waits for audit memory no longer holds up every other call when one of
+  its chunks is as large as the whole `audit_pending_bytes`. A chunk larger than half that budget (at least 16 KiB) is
+  cut, without a copy, into pieces that reserve room in turn. 0.3.0 was not published.
+
 ## 0.3.0
 
 ### Breaking changes

@@ -27,6 +27,9 @@ pub struct Plan {
     pub streams: bool,
 }
 
+/// The smallest piece a large chunk is cut into; see [`AuditBody::cap`].
+const MIN_PIECE: u64 = 16 * 1024;
+
 /// What a chunk waits for.
 #[derive(Clone, Copy)]
 enum Want {
@@ -169,6 +172,13 @@ pub struct AuditBody<S> {
     span: Span,
     /// The chunk being waited for, if any.
     held: Option<Held>,
+    /// The most bytes one piece reserves: half the client budget, but at least
+    /// [`MIN_PIECE`]. A larger chunk is cut (without a copy) and its pieces
+    /// reserve in turn, so a body kept but not polled while it waits is granted
+    /// at most half the budget and never holds up the other calls on its own.
+    cap: usize,
+    /// What is left of a chunk that was cut, handed on before the next one.
+    rest: Bytes,
 }
 
 impl<S> AuditBody<S> {
@@ -260,6 +270,15 @@ impl<S> AuditBody<S> {
         }
     }
 
+    /// The next piece of `chunk`: all of it when it is within [`Self::cap`]
+    /// or reserves nothing, else its first `cap` bytes, the rest kept.
+    fn cut(&mut self, mut chunk: Bytes) -> Bytes {
+        if chunk.len() > self.cap && matches!(self.state, State::Collect(_) | State::Stream(_)) {
+            self.rest = chunk.split_off(self.cap);
+        }
+        chunk
+    }
+
     /// `chunk` goes to the caller.
     fn sent(&mut self, chunk: &Bytes) -> Step {
         self.seen += chunk.len() as u64;
@@ -344,15 +363,23 @@ where
                 }
                 continue;
             }
-            return match this.inner.poll_next_unpin(cx) {
+            let next = if this.rest.is_empty() {
+                this.inner.poll_next_unpin(cx)
+            } else {
+                Poll::Ready(Some(Ok(std::mem::take(&mut this.rest))))
+            };
+            return match next {
                 Poll::Pending => Poll::Pending,
-                Poll::Ready(Some(Ok(chunk))) => match this.offer(&chunk, None) {
-                    Step::Sent => Poll::Ready(Some(Ok(chunk))),
-                    Step::Wait(want, grant) => {
-                        this.held = Some(Held { chunk, want, grant });
-                        continue;
+                Poll::Ready(Some(Ok(chunk))) => {
+                    let chunk = this.cut(chunk);
+                    match this.offer(&chunk, None) {
+                        Step::Sent => Poll::Ready(Some(Ok(chunk))),
+                        Step::Wait(want, grant) => {
+                            this.held = Some(Held { chunk, want, grant });
+                            continue;
+                        }
                     }
-                },
+                }
                 Poll::Ready(Some(Err(e))) => {
                     this.give_up();
                     Poll::Ready(Some(Err(e)))
@@ -384,6 +411,7 @@ where
     S: Stream<Item = reqwest::Result<Bytes>> + Unpin,
 {
     let (tx, rx) = oneshot::channel();
+    let cap = usize::try_from((client.limit() / 2).max(MIN_PIECE)).unwrap_or(usize::MAX);
     let caller = AuditBody {
         inner: body,
         client,
@@ -399,6 +427,8 @@ where
         seen: 0,
         span: Span::default(),
         held: None,
+        cap,
+        rest: Bytes::new(),
     };
     Tee { caller, rx }
 }
