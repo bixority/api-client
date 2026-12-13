@@ -283,3 +283,67 @@ async fn dropping_a_held_response_releases_the_permit() -> TestResult {
     assert_eq!(server.hits(), 2);
     Ok(())
 }
+
+#[tokio::test]
+async fn response_headers_can_be_borrowed() -> TestResult {
+    let server = serve(|_, _| {
+        Reply::raw(super::support::response(
+            "200 OK",
+            &[("Content-Type", "application/pdf")],
+            "pdf",
+        ))
+    })
+    .await;
+    let response = APIClient::new(&server.url).build()?.get("/").send().await?;
+
+    assert_eq!(
+        response.header_value("content-type"),
+        Some(&http::HeaderValue::from_static("application/pdf"))
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn bounded_body_checks_declared_and_streamed_lengths() -> TestResult {
+    let server = serve(|n, _| {
+        if n == 0 {
+            ok("12345")
+        } else if n == 1 {
+            ok("123456")
+        } else {
+            Reply::raw(
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n3\r\n123\r\n3\r\n456\r\n0\r\n\r\n".to_vec(),
+            )
+        }
+    })
+    .await;
+    let client = APIClient::new(&server.url).build()?;
+
+    assert_eq!(
+        client.get("/").send().await?.bytes_limited(5).await?,
+        "12345"
+    );
+    for _ in 0..2 {
+        let error = client
+            .get("/")
+            .send()
+            .await?
+            .bytes_limited(5)
+            .await
+            .expect_err("body exceeds limit");
+        assert!(matches!(
+            error,
+            APIClientError::ResponseTooLarge { limit: 5 }
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn timeout_classification_covers_transport_io_and_queue_errors() {
+    assert!(APIClientError::QueueTimeout.is_timeout());
+    assert!(APIClientError::Io(std::io::Error::from(std::io::ErrorKind::TimedOut)).is_timeout());
+    assert!(
+        !APIClientError::Io(std::io::Error::from(std::io::ErrorKind::ConnectionReset)).is_timeout()
+    );
+}

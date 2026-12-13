@@ -33,11 +33,15 @@ impl HttpResponse {
     /// Get a single header value as a UTF-8 string (lossy headers are dropped).
     #[must_use]
     pub fn header(&self, name: &str) -> Option<String> {
-        self.inner
-            .headers()
-            .get(name)
+        self.header_value(name)
             .and_then(|v| v.to_str().ok())
             .map(str::to_owned)
+    }
+
+    /// Borrow a single header value without conversion or allocation.
+    #[must_use]
+    pub fn header_value(&self, name: &str) -> Option<&http::HeaderValue> {
+        self.inner.headers().get(name)
     }
 
     /// Consume the response, parsing the body as JSON.
@@ -70,6 +74,37 @@ impl HttpResponse {
     pub async fn bytes(self) -> Result<Bytes, APIClientError> {
         let _permit = self.permit;
         self.inner.bytes().await.map_err(APIClientError::from)
+    }
+
+    /// Consume the response, returning at most `limit` bytes of its body.
+    ///
+    /// Both the declared content length and the actual streamed bytes are
+    /// checked. A body that exceeds the limit is not returned.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the body cannot be read or exceeds `limit`.
+    pub async fn bytes_limited(self, limit: usize) -> Result<Bytes, APIClientError> {
+        let content_length = self.inner.content_length();
+        let limit_u64 = u64::try_from(limit).unwrap_or(u64::MAX);
+        if content_length.is_some_and(|length| length > limit_u64) {
+            return Err(APIClientError::ResponseTooLarge { limit });
+        }
+
+        let capacity = content_length
+            .and_then(|length| usize::try_from(length).ok())
+            .unwrap_or(4096)
+            .min(limit);
+        let mut body = Vec::with_capacity(capacity);
+        let mut stream = self.bytes_stream()?;
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(APIClientError::from)?;
+            if body.len().saturating_add(chunk.len()) > limit {
+                return Err(APIClientError::ResponseTooLarge { limit });
+            }
+            body.extend_from_slice(&chunk);
+        }
+        Ok(Bytes::from(body))
     }
 
     /// Consume the response, returning the body as a stream of bytes.

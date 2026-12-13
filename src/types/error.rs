@@ -29,9 +29,23 @@ pub enum APIClientError {
 
     #[error("JSON serialization error: {0}")]
     Json(#[from] serde_json::Error),
+
+    #[error("response body exceeds the configured {limit}-byte limit")]
+    ResponseTooLarge { limit: usize },
 }
 
 impl APIClientError {
+    /// Whether the request or its wait for a concurrency permit timed out.
+    #[must_use]
+    pub fn is_timeout(&self) -> bool {
+        match self {
+            Self::Request(error) => error.is_timeout(),
+            Self::Io(error) => error.kind() == std::io::ErrorKind::TimedOut,
+            Self::QueueTimeout => true,
+            _ => false,
+        }
+    }
+
     /// The error's text for logs: its message without the request URL's query
     /// (search parameters can carry personal codes), then the causes below the
     /// wrapped error, each after `": "`.
