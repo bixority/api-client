@@ -1,6 +1,8 @@
-# Codeberg (Forgejo Actions) CI. Its runners are codeberg-*; there is no
-# ubuntu-latest or macOS runner here, so the GitHub workflow in
-# .github/workflows/ci.yaml does not run on Codeberg.
+# Codeberg (Forgejo Actions) CI. The runner containers have no Node.js, so
+# JavaScript actions (actions/checkout, Swatinem/rust-cache,
+# dtolnay/rust-toolchain) fail in "Set up job". The jobs therefore run in the
+# official Rust image, check out with plain git and use no `uses:`. There is no
+# macOS runner here; .github/workflows/ci.yaml still runs on GitHub.
 name: CI
 
 on:
@@ -13,21 +15,40 @@ on:
 permissions:
   contents: read
 
+env:
+  CARGO_TERM_COLOR: always
+  # The runners have little memory: two jobs and line tables only keep rustc
+  # from being killed by the OOM killer.
+  CARGO_BUILD_JOBS: "2"
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
+  CARGO_PROFILE_TEST_DEBUG: "line-tables-only"
+
+defaults:
+  run:
+    shell: bash
+
 jobs:
   test:
     name: Test
-    runs-on: codeberg-tiny
+    runs-on: codeberg-medium
     strategy:
       matrix:
         rust: [ stable, beta, nightly ]
+    container:
+      image: docker.io/library/rust:trixie
     steps:
-      - uses: actions/checkout@v7
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: ${{ matrix.rust }}
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
+      - name: Check out
+        run: |
+          git init -q .
+          git remote add origin "${{ forgejo.server_url }}/${{ forgejo.repository }}.git"
+          git fetch -q --depth 1 origin "${{ forgejo.sha }}"
+          git checkout -q FETCH_HEAD
+      - name: Toolchain
+        run: |
+          rustup toolchain install "${{ matrix.rust }}" --profile minimal
+          rustup default "${{ matrix.rust }}"
+          rustc --version
       - name: Run tests
         run: cargo test
       - name: Run tests with audit-core
@@ -41,13 +62,18 @@ jobs:
 
   lint:
     name: Lint
-    runs-on: codeberg-tiny
+    runs-on: codeberg-medium
+    container:
+      image: docker.io/library/rust:trixie
     steps:
-      - uses: actions/checkout@v7
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
+      - name: Check out
+        run: |
+          git init -q .
+          git remote add origin "${{ forgejo.server_url }}/${{ forgejo.repository }}.git"
+          git fetch -q --depth 1 origin "${{ forgejo.sha }}"
+          git checkout -q FETCH_HEAD
+      - name: Toolchain
+        run: rustup component add rustfmt clippy
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Clippy
@@ -60,17 +86,17 @@ jobs:
     needs:
       - test
       - lint
-    runs-on: codeberg-tiny
-    if: startsWith(github.ref, 'refs/tags/v')
-
+    runs-on: codeberg-medium
+    if: startsWith(forgejo.ref, 'refs/tags/v')
+    container:
+      image: docker.io/library/rust:trixie
     steps:
-      - uses: actions/checkout@v7
-
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: stable
-
+      - name: Check out
+        run: |
+          git init -q .
+          git remote add origin "${{ forgejo.server_url }}/${{ forgejo.repository }}.git"
+          git fetch -q --depth 1 origin "${{ forgejo.sha }}"
+          git checkout -q FETCH_HEAD
       - name: Publish crate to codeberg
         run: cargo publish --registry bixority-codeberg
         env:
