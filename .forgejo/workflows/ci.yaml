@@ -2,7 +2,8 @@
 # JavaScript actions (actions/checkout, Swatinem/rust-cache,
 # dtolnay/rust-toolchain) fail in "Set up job". The jobs therefore run in the
 # official Rust image, check out with plain git and use no `uses:`. There is no
-# macOS runner here; .github/workflows/ci.yaml still runs on GitHub.
+# macOS runner here, and no container runtime, so the integration tests (which
+# start Garage and Azurite containers) run only in .github/workflows/ci.yaml.
 name: CI
 
 on:
@@ -57,8 +58,6 @@ jobs:
         run: cargo test --features audit --lib
       - name: Check without default features
         run: cargo check --no-default-features
-      - name: Run integration tests
-        run: cargo test --features audit --test integration
 
   lint:
     name: Lint
