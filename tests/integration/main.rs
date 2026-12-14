@@ -204,6 +204,10 @@ async fn large_response_is_stored_byte_identical() {
         .get(&format!("{root}/{key}"))
         .await
         .expect("read audit record");
-    assert_eq!(stored.len(), body.len());
-    assert!(stored.as_ref() == body.as_bytes(), "stored object differs");
+    // The record is the response head, then the body exactly as the caller got it.
+    assert!(
+        stored.starts_with(b"HTTP/1.1 200"),
+        "record starts with the status line"
+    );
+    assert!(stored.ends_with(body.as_bytes()), "stored body differs");
 }

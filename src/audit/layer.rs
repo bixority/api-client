@@ -5,7 +5,7 @@ use super::Auditor;
 use super::body::{Plan, tee};
 use super::budget::Budget;
 use super::order::RequestAudit;
-use super::record::{LogPrefix, log_body};
+use super::record::{LogPrefix, head_block, log_body};
 use super::store::{Store, ms, record_request};
 use super::task::{BodyTask, Sink, Target};
 use super::tracker::Tracker;
@@ -238,14 +238,16 @@ impl Ctx<'_> {
     fn empty(mut self, resp: reqwest::Response) -> Sent {
         self.timings.body = Some(BodyAudit::Collect);
         if let Some(store) = self.store.take() {
-            // Nothing is held in memory, so there is nothing to reserve.
+            // Nothing is held in memory, so there is nothing to reserve. The
+            // record is the status line and headers, with an empty body.
             let path = store.stored().meta.path(self.method, "response");
+            let record = head_block(resp.version(), resp.status(), resp.headers());
             let guard = self.layer.tracker.start();
             let turn = store.stored().order.turn();
             tokio::spawn(async move {
                 let _guard = guard;
                 turn.wait().await;
-                let took = store.write(&path, vec![Bytes::new()]).await;
+                let took = store.write(&path, vec![Bytes::from(record)]).await;
                 debug!(
                     path = path.as_str(),
                     outcome = "stored",

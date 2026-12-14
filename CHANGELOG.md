@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `APIClientBuilder::redirect_policy(RedirectPolicy)`: `RedirectPolicy::Follow(limit)` (the default, `Follow(10)`, as
+  before) or `RedirectPolicy::None`, which returns a 3xx response unchanged. `RedirectPolicy` is exported at the crate
+  root.
+- `APIClientBuilder::cookie_store(bool)`, on by default. With `false` no cookie is stored or sent, and
+  `APIClient::clear_cookies` does nothing.
+- `APIClientBuilder::danger_accept_invalid_certs(bool)`, off by default. With `true` any TLS certificate is accepted,
+  and building the client logs a warning. For a local CA or a test server only.
+- `APIClientBuilder::use_env_proxy(bool)`, on by default, as before: the proxy from `HTTP_PROXY`, `HTTPS_PROXY`,
+  `ALL_PROXY` and `NO_PROXY` is used. With `false` the environment is ignored.
+- `HttpResponse::headers()` borrows the whole `HeaderMap`, and `HttpResponse::header_values(name)` iterates every value
+  of a header, such as several `Set-Cookie` lines. `header()` and `header_value()` are unchanged.
+- `RequestBuilder::header_append(name, value)` adds a header after an existing one of the same name instead of
+  replacing it.
+- `RequestBuilder::header_bytes(name, value)` sets a header from raw bytes; a value that is not a valid header value
+  fails at `send()` with `InvalidHeader`, without echoing the value.
+- `RequestBuilder::raw_query(query)` sends the query exactly as given, without re-encoding it.
+
 ## 0.3.1
 
 ### Fixed

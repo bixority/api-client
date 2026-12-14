@@ -39,9 +39,26 @@ impl HttpResponse {
     }
 
     /// Borrow a single header value without conversion or allocation.
+    /// This is the first value when the header is sent more than once.
     #[must_use]
     pub fn header_value(&self, name: &str) -> Option<&http::HeaderValue> {
         self.inner.headers().get(name)
+    }
+
+    /// Borrow every value of a header, in the order received, without
+    /// conversion or allocation. Empty when the header is absent.
+    pub fn header_values<'a>(
+        &'a self,
+        name: &str,
+    ) -> impl Iterator<Item = &'a http::HeaderValue> + use<'a> {
+        self.inner.headers().get_all(name).iter()
+    }
+
+    /// Borrow all the response headers, without a copy. Use
+    /// [`Self::header_values`] for a header that is sent more than once.
+    #[must_use]
+    pub fn headers(&self) -> &http::HeaderMap {
+        self.inner.headers()
     }
 
     /// Consume the response, parsing the body as JSON.

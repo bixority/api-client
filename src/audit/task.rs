@@ -4,8 +4,9 @@
 use super::budget::Reservation;
 use super::msg::{Outcome, Span};
 use super::order::{RequestAudit, Turn};
-use super::record::{LogPrefix, head_record, log_body};
+use super::record::{LogPrefix, head_block, head_record, log_body};
 use super::store::{Store, ms};
+use super::stream::HeadPiece;
 use crate::types::Method;
 use bytes::Bytes;
 use reqwest::header::HeaderMap;
@@ -86,11 +87,23 @@ impl BodyTask {
                 let Sink::Store(target) = &self.sink else {
                     unreachable!("only a stored body is streamed")
                 };
-                self.stream(target, prefix, room, rx, span).await;
+                let bytes = self.head(target);
+                let head_room = target.store.layer.pending.try_reserve(bytes.len() as u64);
+                let head = HeadPiece {
+                    bytes,
+                    room: head_room,
+                };
+                self.stream(target, head, prefix, room, rx, span).await;
             }
             Outcome::Discarded { seen, span } => self.discarded(seen, &span).await,
             Outcome::Incomplete { seen, span } => self.unended(seen, &span).await,
         }
+    }
+
+    /// The status line and headers of the response, as the first chunk of its
+    /// record. Small, and not covered by a body reservation.
+    fn head(&self, target: &Target) -> Bytes {
+        Bytes::from(head_block(target.version, self.status, &target.headers))
     }
 
     /// The body ended within the limit: store it as received.
@@ -107,10 +120,13 @@ impl BodyTask {
             }
             return;
         };
-        if chunks.is_empty() {
-            chunks.push(Bytes::new());
-        }
+        // The record starts with the status line and the headers, then the body.
+        // The head is held in the budget when it fits, else written without it.
+        let head = self.head(target);
+        let head_room = target.store.layer.pending.try_reserve(head.len() as u64);
+        chunks.insert(0, head);
         let took = target.write(&target.response, chunks).await;
+        drop(head_room);
         drop(room);
         self.event("stored", seen, span, Some(took));
     }

@@ -67,7 +67,14 @@ async fn an_audited_response_keeps_its_url_and_head() {
     client.flush_audit().await;
     let stored = rec.stored("_response.txt");
     assert_eq!(stored.len(), 1);
-    assert_eq!(stored[0].1, b"hello");
+    let text = String::from_utf8_lossy(&rec.stored_raw("_response.txt")[0].1).into_owned();
+    assert!(text.starts_with("HTTP/1.1 201 Created\n"), "{text}");
+    assert!(text.contains("x-token: abc\n"), "{text}");
+    assert!(
+        !text.contains("a=b"),
+        "cookie value must be redacted: {text}"
+    );
+    assert!(text.ends_with("\n\nhello"), "{text}");
 }
 
 #[tokio::test]
@@ -235,7 +242,7 @@ async fn the_head_record_redacts_credentials_and_cookies() {
 
 /// The replies that carry no body, however the head describes it.
 #[tokio::test]
-async fn a_response_without_a_body_gets_an_empty_record_without_being_read() {
+async fn a_response_without_a_body_gets_its_head_record_without_being_read() {
     let cases: [(&str, &str, &str); 4] = [
         (
             "HEAD",
@@ -274,9 +281,13 @@ async fn a_response_without_a_body_gets_an_empty_record_without_being_read() {
             .expect("send");
         // Held, never read.
         settle(&client).await;
-        let stored = rec.stored("_response.txt");
+        let stored = rec.stored_raw("_response.txt");
         assert_eq!(stored.len(), 1, "{head}");
-        assert!(stored[0].1.is_empty(), "{head}");
+        // The record is the status line and headers, then an empty body.
+        let text = String::from_utf8_lossy(&stored[0].1).into_owned();
+        let status_line = head.lines().next().expect("status line");
+        assert!(text.starts_with(status_line), "{text}");
+        assert!(text.ends_with("\n\n"), "{text}");
         assert_eq!(rec.stored("_response_partial.txt").len(), 0, "{head}");
         drop(resp);
     }

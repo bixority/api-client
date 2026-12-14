@@ -28,8 +28,22 @@ pub fn head_record(
     headers: &HeaderMap,
     tail: &str,
 ) -> String {
+    let mut out = head_block(version, status, headers);
+    out.push_str(tail);
+    out.push('\n');
+    out
+}
+
+/// The status line and the headers, then a blank line: the start of every
+/// response record. Credentials and cookies are redacted as in
+/// [`head_record`].
+pub fn head_block(
+    version: reqwest::Version,
+    status: reqwest::StatusCode,
+    headers: &HeaderMap,
+) -> String {
     use std::fmt::Write as _;
-    let mut out = String::with_capacity(64 + tail.len() + headers.len() * 48);
+    let mut out = String::with_capacity(64 + headers.len() * 48);
     let _ = writeln!(out, "{version:?} {status}");
     for (name, value) in headers {
         out.push_str(name.as_str());
@@ -41,8 +55,6 @@ pub fn head_record(
         }
         out.push('\n');
     }
-    out.push('\n');
-    out.push_str(tail);
     out.push('\n');
     out
 }

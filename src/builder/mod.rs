@@ -14,7 +14,27 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Semaphore;
 
+/// How redirect responses are followed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RedirectPolicy {
+    /// Follow up to this many redirects, then fail. `Follow(10)` is the default.
+    Follow(usize),
+    /// Never follow a redirect: the 3xx response is returned as it is.
+    None,
+}
+
+impl RedirectPolicy {
+    fn to_reqwest(self) -> reqwest::redirect::Policy {
+        match self {
+            Self::Follow(limit) => reqwest::redirect::Policy::limited(limit),
+            Self::None => reqwest::redirect::Policy::none(),
+        }
+    }
+}
+
 /// Builder for [`APIClient`].
+// Each bool is an independent on/off setting, read once in `build`.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Clone)]
 pub struct APIClientBuilder {
     pub(crate) base_url: String,
@@ -28,6 +48,10 @@ pub struct APIClientBuilder {
     pub(crate) queue_deadline: Option<Duration>,
     pub(crate) retry: RetryPolicy,
     pub(crate) hold_permit_until_body_end: bool,
+    pub(crate) redirect_policy: RedirectPolicy,
+    pub(crate) cookie_store: bool,
+    pub(crate) danger_accept_invalid_certs: bool,
+    pub(crate) use_env_proxy: bool,
     #[cfg(test)]
     pub(crate) root_certificates: Vec<reqwest::Certificate>,
     #[cfg(feature = "audit-core")]
@@ -56,6 +80,10 @@ impl APIClientBuilder {
             queue_deadline: None,
             retry: RetryPolicy::default(),
             hold_permit_until_body_end: false,
+            redirect_policy: RedirectPolicy::Follow(10),
+            cookie_store: true,
+            danger_accept_invalid_certs: false,
+            use_env_proxy: true,
             #[cfg(test)]
             root_certificates: Vec::new(),
             #[cfg(feature = "audit-core")]
@@ -153,6 +181,46 @@ impl APIClientBuilder {
         self
     }
 
+    /// Set how redirects are followed. The default is
+    /// [`RedirectPolicy::Follow`] with a limit of 10, as `reqwest` has it.
+    /// [`RedirectPolicy::None`] returns the 3xx response itself.
+    #[must_use]
+    pub const fn redirect_policy(mut self, policy: RedirectPolicy) -> Self {
+        self.redirect_policy = policy;
+        self
+    }
+
+    /// Keep cookies between requests, from `Set-Cookie` responses to later
+    /// `Cookie` requests. On by default. With `false` no cookie is stored or
+    /// sent, and [`APIClient::clear_cookies`](crate::APIClient::clear_cookies)
+    /// does nothing. A `Cookie` header set by hand is still sent.
+    #[must_use]
+    pub const fn cookie_store(mut self, enabled: bool) -> Self {
+        self.cookie_store = enabled;
+        self
+    }
+
+    /// Accept any TLS certificate, including self-signed and expired ones and
+    /// those for another host name. Off by default, and it must stay off
+    /// outside tests: it disables the server authentication of TLS. Use it
+    /// only for a local CA or a test server. Building a client with it on logs
+    /// a warning.
+    #[must_use]
+    pub const fn danger_accept_invalid_certs(mut self, accept: bool) -> Self {
+        self.danger_accept_invalid_certs = accept;
+        self
+    }
+
+    /// Use the proxy named by the environment (`HTTP_PROXY`, `HTTPS_PROXY`,
+    /// `ALL_PROXY` and `NO_PROXY`, in upper or lower case), as `reqwest` does.
+    /// On by default. With `false` the environment is ignored and every
+    /// request connects directly.
+    #[must_use]
+    pub const fn use_env_proxy(mut self, enabled: bool) -> Self {
+        self.use_env_proxy = enabled;
+        self
+    }
+
     /// Trust an extra root certificate; for tests only.
     #[cfg(test)]
     #[must_use]
@@ -189,7 +257,23 @@ impl APIClientBuilder {
         let cookies = Arc::new(CookieJar::new());
         let mut client_builder = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(self.connect_timeout_secs))
-            .cookie_provider(cookies.clone());
+            .redirect(self.redirect_policy.to_reqwest());
+
+        if self.cookie_store {
+            client_builder = client_builder.cookie_provider(cookies.clone());
+        }
+
+        if !self.use_env_proxy {
+            client_builder = client_builder.no_proxy();
+        }
+
+        if self.danger_accept_invalid_certs {
+            tracing::warn!(
+                "TLS certificate verification is disabled: any server certificate is accepted. \
+                 Use this only for a local CA or a test server."
+            );
+            client_builder = client_builder.danger_accept_invalid_certs(true);
+        }
 
         if let Some(read_timeout) = self.read_timeout {
             client_builder = client_builder.read_timeout(read_timeout);
@@ -236,6 +320,7 @@ impl APIClientBuilder {
             transport,
             semaphore: self.max_concurrent.map(|n| Arc::new(Semaphore::new(n))),
             cookies,
+            cookie_store: self.cookie_store,
             default_timeout: Some(Duration::from_secs(self.timeout_secs)),
             retry: self.retry,
             queue_deadline: self.queue_deadline,

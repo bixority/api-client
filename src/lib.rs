@@ -18,7 +18,7 @@ mod unit_tests;
 pub use crate::audit::ObjectStorageAuditor;
 #[cfg(feature = "audit-core")]
 pub use crate::audit::{Auditor, BackgroundAuditor, BackgroundOptions};
-pub use crate::builder::APIClientBuilder;
+pub use crate::builder::{APIClientBuilder, RedirectPolicy};
 pub use crate::client::APIClient;
 pub(crate) use crate::client::ClientInner;
 pub use crate::request_builder::RequestBuilder;

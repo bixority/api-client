@@ -6,6 +6,7 @@
 mod audit;
 mod client_tests;
 mod cookie_tests;
+mod options_tests;
 mod request_tests;
 mod retry_tests;
 mod support;

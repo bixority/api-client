@@ -20,6 +20,8 @@ pub struct ClientInner {
     pub(crate) transport: Transport,
     pub(crate) semaphore: Option<Arc<Semaphore>>,
     pub(crate) cookies: Arc<CookieJar>,
+    /// Whether `cookies` is the client's cookie store; `false` when cookies are off.
+    pub(crate) cookie_store: bool,
     /// The total time limit of a request that sets none of its own.
     pub(crate) default_timeout: Option<Duration>,
     pub(crate) retry: RetryPolicy,
@@ -91,8 +93,11 @@ impl APIClient {
     }
 
     /// Drop every cookie currently held by the underlying HTTP client.
+    /// Does nothing when the cookie store is off.
     pub fn clear_cookies(&self) {
-        self.inner.cookies.clear();
+        if self.inner.cookie_store {
+            self.inner.cookies.clear();
+        }
     }
 
     /// Wait until every audit record has been written: the request record, the

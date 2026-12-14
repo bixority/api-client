@@ -59,6 +59,17 @@ impl<'a> RequestBuilder<'a> {
         }
     }
 
+    /// Set the query exactly as given, without a leading `?`, and send it
+    /// byte for byte: nothing is decoded or re-encoded, so `%20` and repeated
+    /// keys stay as they are. It replaces an earlier `raw_query`, and a
+    /// [`Self::query`] call after it appends to it. The URL parser still
+    /// percent-encodes a space, `"`, `#`, `<` and `>`, which cannot appear in
+    /// a query as given.
+    pub fn raw_query(mut self, query: &str) -> Self {
+        query.clone_into(&mut self.query);
+        self
+    }
+
     /// Append query parameters. Names may repeat; the order is kept.
     pub fn query<I, K, V>(mut self, pairs: I) -> Self
     where
@@ -79,17 +90,39 @@ impl<'a> RequestBuilder<'a> {
             (Ok(n), Ok(v)) => {
                 self.headers.insert(n, v);
             }
-            (Err(_), _) => {
-                self.fail(APIClientError::InvalidHeader(format!(
-                    "invalid header name `{name}`"
-                )));
-            }
+            (Err(_), _) => self.fail(invalid_name(name)),
             // The value is not echoed: it may be a credential.
-            (_, Err(_)) => {
-                self.fail(APIClientError::InvalidHeader(format!(
-                    "invalid value for header `{name}`"
-                )));
+            (_, Err(_)) => self.fail(invalid_value(name)),
+        }
+        self
+    }
+
+    /// Add a header after any earlier one of the same name, so the header is
+    /// sent once per value. The error cases are those of [`Self::header`].
+    pub fn header_append(mut self, name: &str, value: &str) -> Self {
+        match (HeaderName::try_from(name), HeaderValue::try_from(value)) {
+            (Ok(n), Ok(v)) => {
+                self.headers.append(n, v);
             }
+            (Err(_), _) => self.fail(invalid_name(name)),
+            (_, Err(_)) => self.fail(invalid_value(name)),
+        }
+        self
+    }
+
+    /// Set a header from raw bytes, replacing an earlier one of the same name.
+    /// Bytes that are not a valid header value (such as a line break) make
+    /// [`Self::send`] fail with [`APIClientError::InvalidHeader`].
+    pub fn header_bytes(mut self, name: &str, value: impl AsRef<[u8]>) -> Self {
+        match (
+            HeaderName::try_from(name),
+            HeaderValue::from_bytes(value.as_ref()),
+        ) {
+            (Ok(n), Ok(v)) => {
+                self.headers.insert(n, v);
+            }
+            (Err(_), _) => self.fail(invalid_name(name)),
+            (_, Err(_)) => self.fail(invalid_value(name)),
         }
         self
     }
@@ -196,4 +229,15 @@ impl<'a> RequestBuilder<'a> {
     fn fail(&mut self, e: APIClientError) {
         self.error.get_or_insert(e);
     }
+}
+
+/// The error for a header name that is not valid.
+fn invalid_name(name: &str) -> APIClientError {
+    APIClientError::InvalidHeader(format!("invalid header name `{name}`"))
+}
+
+/// The error for a header value that is not valid. The value is not echoed:
+/// it may be a credential.
+fn invalid_value(name: &str) -> APIClientError {
+    APIClientError::InvalidHeader(format!("invalid value for header `{name}`"))
 }

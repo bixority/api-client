@@ -128,7 +128,12 @@ async fn the_audit_path_does_not_hold_a_large_body() {
         .expect("client");
     let peak = peak_of(&client).await;
     drop(client);
-    assert_eq!(streaming.streamed.load(Ordering::SeqCst), TOTAL);
+    // The record is the response head (a few hundred bytes at most) and then the body.
+    let streamed = streaming.streamed.load(Ordering::SeqCst);
+    assert!(
+        (TOTAL..TOTAL + 1024).contains(&streamed),
+        "streamed {streamed}"
+    );
     assert!(peak < 20 * MIB, "streamed: heap peak {peak} bytes");
 
     // An auditor that does not stream: the body is only counted past the

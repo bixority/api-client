@@ -20,6 +20,13 @@ struct Tail {
     taken: AtomicU64,
 }
 
+/// The response head, the first piece of a stored stream, with the budget room
+/// it holds (none when it did not fit).
+pub(super) struct HeadPiece {
+    pub(super) bytes: Bytes,
+    pub(super) room: Option<Reservation>,
+}
+
 impl BodyTask {
     /// Hand the collected chunks and the rest of the body to the auditor's
     /// stream writer. Each chunk goes back to the client budget once the
@@ -27,6 +34,7 @@ impl BodyTask {
     pub(super) async fn stream(
         &self,
         target: &Target,
+        head: HeadPiece,
         prefix: Vec<Bytes>,
         room: Option<Reservation>,
         rx: UnboundedReceiver<Piece>,
@@ -42,7 +50,16 @@ impl BodyTask {
         // The prefix is covered by its room, which goes back as the writer
         // takes it.
         let mut room = room;
-        let head = futures::stream::iter(prefix).map(move |bytes| {
+        // The head's room goes back once the writer has taken the head.
+        let mut head_room = head.room;
+        let head = futures::stream::once(std::future::ready(Ok::<Bytes, std::io::Error>(
+            head.bytes,
+        )))
+        .map(move |piece| {
+            drop(head_room.take());
+            piece
+        });
+        let prefix = futures::stream::iter(prefix).map(move |bytes| {
             if let Some(space) = room.as_mut() {
                 space.shrink_to(space.bytes().saturating_sub(bytes.len() as u64));
             }
@@ -70,7 +87,7 @@ impl BodyTask {
         let _ = target
             .store
             .auditor()
-            .write_audit_stream(&target.response, head.chain(rest).boxed())
+            .write_audit_stream(&target.response, head.chain(prefix).chain(rest).boxed())
             .await;
         let took = started.elapsed();
         span.end();

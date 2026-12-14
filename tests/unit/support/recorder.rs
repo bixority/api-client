@@ -81,6 +81,18 @@ impl Recorder {
         self.entries(suffix, false)
     }
 
+    /// Like [`Self::stored`], but a response record keeps its status line and
+    /// headers.
+    pub fn stored_raw(&self, suffix: &str) -> Vec<(String, Vec<u8>)> {
+        self.log
+            .lock()
+            .expect("lock")
+            .iter()
+            .filter(|e| !e.streamed && e.path.ends_with(suffix))
+            .map(|e| (e.path.clone(), e.data.clone()))
+            .collect()
+    }
+
     /// Every record written by `write_audit_data`.
     pub fn count(&self) -> usize {
         self.log
@@ -110,7 +122,10 @@ impl Recorder {
             .expect("lock")
             .iter()
             .filter(|e| e.path.ends_with(suffix))
-            .cloned()
+            .map(|e| Entry {
+                data: body_view(&e.path, &e.data),
+                ..e.clone()
+            })
             .collect()
     }
 
@@ -120,7 +135,7 @@ impl Recorder {
             .expect("lock")
             .iter()
             .filter(|e| e.streamed == streamed && e.path.ends_with(suffix))
-            .map(|e| (e.path.clone(), e.data.clone()))
+            .map(|e| (e.path.clone(), body_view(&e.path, &e.data)))
             .collect()
     }
 }
@@ -184,9 +199,30 @@ impl Auditor for Handle {
                 gate.notified().await;
             }
             let mut all = Vec::new();
+            // A response record starts with its head: the counts and the kept
+            // bytes are of the body only, so the head is held back until its
+            // blank line has come.
+            let mut head = (path.ends_with("_response.txt")).then(Vec::new);
             while let Some(piece) = body.next().await {
                 sleep(rec.piece_delay).await;
                 let piece = piece?;
+                let piece = match head.as_mut() {
+                    None => piece,
+                    Some(buf) => {
+                        buf.extend_from_slice(&piece);
+                        match head_end(buf) {
+                            Some(end) => {
+                                let body = Bytes::copy_from_slice(&buf[end..]);
+                                head = None;
+                                body
+                            }
+                            None => continue,
+                        }
+                    }
+                };
+                if piece.is_empty() {
+                    continue;
+                }
                 rec.pieces.fetch_add(1, Ordering::SeqCst);
                 rec.max_piece.fetch_max(piece.len(), Ordering::SeqCst);
                 rec.total.fetch_add(piece.len(), Ordering::SeqCst);
@@ -203,6 +239,27 @@ impl Auditor for Handle {
             Ok(())
         }
         .boxed()
+    }
+}
+
+/// The index just past the blank line that ends a response head, if it has
+/// come.
+fn head_end(buf: &[u8]) -> Option<usize> {
+    buf.windows(2).position(|w| w == b"\n\n").map(|i| i + 2)
+}
+
+/// The body of a stored record: a response record without its head.
+pub fn body_of(record: &[u8]) -> &[u8] {
+    head_end(record).map_or(record, |end| &record[end..])
+}
+
+/// What the recorder's accessors return for an entry: the body for a response
+/// record, the record itself otherwise.
+fn body_view(path: &str, data: &[u8]) -> Vec<u8> {
+    if path.ends_with("_response.txt") {
+        body_of(data).to_vec()
+    } else {
+        data.to_vec()
     }
 }
 
