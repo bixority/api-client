@@ -103,7 +103,9 @@ async fn audit_round_trip(store: &Store) {
         "{request}"
     );
     assert!(request.contains("request-payload"), "{request}");
-    assert_eq!(response, "response-body-marker");
+    // The record is the response head, then the body exactly as the caller got it.
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    assert!(response.ends_with("\n\nresponse-body-marker"), "{response}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
