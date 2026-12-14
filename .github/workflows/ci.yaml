@@ -16,7 +16,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
-        build: [ stable, beta, nightly, macos ]
+        # TEMPORARY: macos disabled, no macOS runner available. Re-enable with `macos` here and its include block below.
+        build: [ stable, beta, nightly ]
         include:
           - build: stable
             os: ubuntu-latest
@@ -27,9 +28,9 @@ jobs:
           - build: nightly
             os: ubuntu-latest
             rust: nightly
-          - build: macos
-            os: macos-15
-            rust: stable
+          # - build: macos
+          #   os: macos-15
+          #   rust: stable
     steps:
       - uses: actions/checkout@v7
       - name: Install Rust
