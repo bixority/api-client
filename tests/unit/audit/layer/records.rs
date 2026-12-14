@@ -144,7 +144,23 @@ async fn a_failed_call_still_gets_its_request_record() {
     assert!(err.is_err());
     // The record is written by a task of its own.
     client.flush_audit().await;
-    assert_eq!(rec.stored("_request.txt").len(), 1);
+    let request = rec.stored("_request.txt");
+    assert_eq!(request.len(), 1);
+    // A failed call gets an error record with the request's id, so the two can be matched.
+    let error = rec.stored("_response_error.txt");
+    assert_eq!(error.len(), 1);
+    let text = String::from_utf8(error[0].1.clone()).expect("utf8");
+    assert!(text.starts_with("HTTP request failed: "), "{text}");
+    // The id is the token before the kind (`_request`, `_response`, `_response_error`).
+    let id = |path: &str| {
+        let stem = path.trim_end_matches(".txt");
+        let kind = stem
+            .rfind("_request")
+            .or_else(|| stem.rfind("_response"))
+            .expect("kind");
+        stem[..kind].rsplit('_').next().map(str::to_owned)
+    };
+    assert_eq!(id(&request[0].0), id(&error[0].0));
 }
 
 #[tokio::test]

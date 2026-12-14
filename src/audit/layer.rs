@@ -184,7 +184,15 @@ impl AuditLayer {
             Err(err) => {
                 // Without the URL's query: search parameters can carry personal
                 // codes.
-                error!("{} error response: {}", ctx.prefix(), err.redacted());
+                let text = err.redacted();
+                error!("{} error response: {}", ctx.prefix(), text);
+                // The request record has no response record without this: the error record
+                // carries the request's id, so the two can be matched.
+                if let Some(store) = ctx.store.as_ref() {
+                    let path = store.stored().meta.path(ctx.method, "response_error");
+                    let line = format!("{text}\n");
+                    store.write(&path, vec![Bytes::from(line)]).await;
+                }
                 return Err(err);
             }
         };
