@@ -66,10 +66,7 @@ impl APIClient {
         query_params: Option<&HashMap<String, String>>,
         #[cfg(feature = "audit-core")] audit: Option<AuditConfig>,
     ) -> Result<HttpResponse, APIClientError> {
-        let body = json
-            .map(serde_json::to_vec)
-            .transpose()
-            .map_err(|e| APIClientError::UnsupportedMethod(format!("Serialization error: {e}")))?;
+        let body = json.map(serde_json::to_vec).transpose()?;
 
         let headers = if json.is_some() {
             headers.content_type("application/json")

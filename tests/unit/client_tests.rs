@@ -146,3 +146,34 @@ async fn a_request_with_an_auditor_writes_a_record_pair_under_the_root()
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn legacy_request_json_sends_json_or_says_why_not() -> Result<(), crate::APIClientError> {
+    use crate::unit_tests::support::{ok, serve};
+    use crate::{APIClientError, Headers, Method};
+    use std::collections::HashMap;
+
+    let server = serve(|_, _| ok("ok")).await;
+    let client = APIClient::new(&server.url).build()?;
+    let call = async |json: &HashMap<(u8, u8), u8>| {
+        client
+            .request_json(
+                "/j",
+                Method::Post,
+                Headers::new(),
+                Some(json),
+                None,
+                #[cfg(feature = "audit-core")]
+                None,
+            )
+            .await
+    };
+    call(&HashMap::new()).await?;
+    let sent = server.request(0).to_ascii_lowercase();
+    assert!(sent.contains("content-type: application/json\r\n") && sent.ends_with("{}"));
+
+    // A map with a key that is not a string has no JSON form.
+    let error = call(&HashMap::from([((1, 2), 3)])).await;
+    assert!(matches!(error, Err(APIClientError::Json(_))));
+    Ok(())
+}
