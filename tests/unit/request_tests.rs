@@ -50,6 +50,26 @@ async fn invalid_header_surfaces_at_send() -> TestResult {
     Ok(())
 }
 
+/// A token read from a file with its line break must not be sent as a request
+/// without credentials.
+#[tokio::test]
+async fn an_invalid_value_in_headers_surfaces_at_send() -> TestResult {
+    let server = serve(|_, _| ok("ok")).await;
+    let client = APIClient::new(&server.url).build()?;
+    for headers in [
+        Headers::new().authorization_bearer("secret\n"),
+        Headers::new().insert("bad name", "v").insert("x-ok", "v"),
+    ] {
+        let result = client.get("/").headers(headers).send().await;
+        let Err(APIClientError::InvalidHeader(message)) = result else {
+            panic!("sent without the header: {}", server.request(0));
+        };
+        assert!(!message.contains("secret"), "{message}");
+    }
+    assert_eq!(server.hits(), 0);
+    Ok(())
+}
+
 #[tokio::test]
 async fn headers_are_merged_and_header_replaces() -> TestResult {
     let server = serve(|_, _| ok("ok")).await;

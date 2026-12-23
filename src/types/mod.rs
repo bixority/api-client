@@ -11,6 +11,7 @@ mod status;
 pub use audit::{AuditConfig, AuditMetadata};
 pub use error::APIClientError;
 pub use headers::Headers;
+pub(crate) use headers::header_pair;
 pub use methods::Method;
 pub use request::HttpRequest;
 pub use response::HttpResponse;

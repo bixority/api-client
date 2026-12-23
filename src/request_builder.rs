@@ -2,10 +2,10 @@
 use crate::audit::RequestAudit;
 #[cfg(feature = "audit-core")]
 use crate::types::AuditConfig;
-use crate::types::HttpRequest;
+use crate::types::{HttpRequest, header_pair};
 use crate::{APIClient, APIClientError, Headers, HttpResponse, Method};
 use bytes::Bytes;
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+use reqwest::header::{HeaderMap, HeaderValue, InvalidHeaderValue};
 use serde::Serialize;
 use std::borrow::Cow;
 use std::time::Duration;
@@ -85,54 +85,48 @@ impl<'a> RequestBuilder<'a> {
 
     /// Set a header, replacing an earlier one of the same name. An invalid name
     /// or value makes [`Self::send`] fail with [`APIClientError::InvalidHeader`].
-    pub fn header(mut self, name: &str, value: &str) -> Self {
-        match (HeaderName::try_from(name), HeaderValue::try_from(value)) {
-            (Ok(n), Ok(v)) => {
-                self.headers.insert(n, v);
-            }
-            (Err(_), _) => self.fail(invalid_name(name)),
-            // The value is not echoed: it may be a credential.
-            (_, Err(_)) => self.fail(invalid_value(name)),
-        }
-        self
+    pub fn header(self, name: &str, value: &str) -> Self {
+        self.set(name, HeaderValue::try_from(value), false)
     }
 
     /// Add a header after any earlier one of the same name, so the header is
     /// sent once per value. The error cases are those of [`Self::header`].
-    pub fn header_append(mut self, name: &str, value: &str) -> Self {
-        match (HeaderName::try_from(name), HeaderValue::try_from(value)) {
-            (Ok(n), Ok(v)) => {
-                self.headers.append(n, v);
-            }
-            (Err(_), _) => self.fail(invalid_name(name)),
-            (_, Err(_)) => self.fail(invalid_value(name)),
-        }
-        self
+    pub fn header_append(self, name: &str, value: &str) -> Self {
+        self.set(name, HeaderValue::try_from(value), true)
     }
 
     /// Set a header from raw bytes, replacing an earlier one of the same name.
     /// Bytes that are not a valid header value (such as a line break) make
     /// [`Self::send`] fail with [`APIClientError::InvalidHeader`].
-    pub fn header_bytes(mut self, name: &str, value: impl AsRef<[u8]>) -> Self {
-        match (
-            HeaderName::try_from(name),
-            HeaderValue::from_bytes(value.as_ref()),
-        ) {
-            (Ok(n), Ok(v)) => {
-                self.headers.insert(n, v);
+    pub fn header_bytes(self, name: &str, value: impl AsRef<[u8]>) -> Self {
+        self.set(name, HeaderValue::from_bytes(value.as_ref()), false)
+    }
+
+    fn set(
+        mut self,
+        name: &str,
+        value: Result<HeaderValue, InvalidHeaderValue>,
+        append: bool,
+    ) -> Self {
+        match header_pair(name, value) {
+            Ok((name, value)) if append => {
+                self.headers.append(name, value);
             }
-            (Err(_), _) => self.fail(invalid_name(name)),
-            (_, Err(_)) => self.fail(invalid_value(name)),
+            Ok((name, value)) => {
+                self.headers.insert(name, value);
+            }
+            Err(e) => self.fail(APIClientError::InvalidHeader(e)),
         }
         self
     }
 
-    /// Merge `headers` in; a name set here already is replaced.
+    /// Merge `headers` in; a name set here already is replaced. An invalid one
+    /// among them makes [`Self::send`] fail with [`APIClientError::InvalidHeader`].
     pub fn headers(mut self, headers: Headers) -> Self {
-        if self.headers.is_empty() {
-            self.headers = headers.into_map();
-        } else {
-            self.headers.extend(headers.into_map());
+        match headers.into_map() {
+            Ok(headers) if self.headers.is_empty() => self.headers = headers,
+            Ok(headers) => self.headers.extend(headers),
+            Err(e) => self.fail(e),
         }
         self
     }
@@ -229,15 +223,4 @@ impl<'a> RequestBuilder<'a> {
     fn fail(&mut self, e: APIClientError) {
         self.error.get_or_insert(e);
     }
-}
-
-/// The error for a header name that is not valid.
-fn invalid_name(name: &str) -> APIClientError {
-    APIClientError::InvalidHeader(format!("invalid header name `{name}`"))
-}
-
-/// The error for a header value that is not valid. The value is not echoed:
-/// it may be a credential.
-fn invalid_value(name: &str) -> APIClientError {
-    APIClientError::InvalidHeader(format!("invalid value for header `{name}`"))
 }
