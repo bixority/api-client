@@ -219,7 +219,8 @@ fn curl_chunks_share_the_body_memory() {
 fn curl_chunks_many_quotes_stay_few_pieces() {
     let body = Bytes::from("it's a 'test' ".repeat(50_000));
     let chunks = post_chunks(&body);
-    assert_eq!(chunks.len(), 2, "{chunks:?}");
+    // The head, and windows of the quoted body (1.1 MB).
+    assert!(chunks.len() <= 20, "{} pieces", chunks.len());
     let joined: Vec<u8> = chunks.iter().flat_map(|c| c.to_vec()).collect();
     let expected = request_to_curl(
         "https://example.com",

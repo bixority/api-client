@@ -143,20 +143,53 @@ pub fn request_to_curl(
 /// Body spans at least this long are audited as slices of the body: the
 /// object storage uploader copies shorter chunks into its own blocks.
 const ZERO_COPY_MIN: usize = 64 * 1024;
-/// The largest owned piece made from a body that is not valid UTF-8.
+/// The largest owned piece made from a body.
 const WINDOW: usize = 64 * 1024;
-/// A single quote inside a single-quoted shell word.
-const QUOTE_ESCAPE: &[u8] = br"'\''";
 
-/// Call `span(range, quoted)` for each span of `text` between single
-/// quotes, in order; `quoted` is whether a single quote follows it.
-fn for_each_span(text: &str, mut span: impl FnMut(std::ops::Range<usize>, bool)) {
-    let mut start = 0;
-    for (i, _) in text.match_indices('\'') {
-        span(start..i, true);
-        start = i + 1;
+/// Appends a quoted body to `chunks`: its long spans as slices of it, and what
+/// is between them copied, in owned pieces of at most `WINDOW` bytes.
+struct Quoted<'a> {
+    body: &'a Bytes,
+    chunks: &'a mut Vec<Bytes>,
+    window: Vec<u8>,
+}
+
+impl Quoted<'_> {
+    fn put(&mut self, mut piece: &[u8]) {
+        while !piece.is_empty() {
+            let (now, later) = piece.split_at(piece.len().min(WINDOW - self.window.len()));
+            self.window.extend_from_slice(now);
+            piece = later;
+            if self.window.len() == WINDOW {
+                self.flush(WINDOW);
+            }
+        }
     }
-    span(start..text.len(), false);
+
+    /// End the window, and start one with room for `next` bytes. A `Bytes` made
+    /// from a `Vec` keeps all of its capacity, so the rest is given back.
+    fn flush(&mut self, next: usize) {
+        let mut full = std::mem::replace(&mut self.window, Vec::with_capacity(next));
+        if !full.is_empty() {
+            full.shrink_to_fit();
+            self.chunks.push(Bytes::from(full));
+        }
+    }
+
+    /// `text`, which is a part of the body, with its single quotes escaped.
+    fn text(&mut self, text: &str) {
+        for (i, span) in text.split('\'').enumerate() {
+            if i > 0 {
+                self.put(br"'\''");
+            }
+            if span.len() >= ZERO_COPY_MIN {
+                self.flush(0);
+                self.chunks.push(self.body.slice_ref(span.as_bytes()));
+            } else {
+                self.put(span.as_bytes());
+            }
+        }
+    }
 }
 
 /// Same command as [`request_to_curl`], as pieces.
@@ -166,11 +199,11 @@ fn for_each_span(text: &str, mut span: impl FnMut(std::ops::Range<usize>, bool))
 /// stored one keeps the body, lossily converted (each invalid sequence becomes
 /// U+FFFD) in windows of at most `WINDOW` bytes.
 ///
-/// Everything before the body is one owned piece. A valid UTF-8 body is not
-/// copied: it is returned as zero-copy slices of `body` (cut at each single
-/// quote, with the `'\''` escape as a piece in between). A body that is not
-/// valid UTF-8 is quoted from its lossy conversion, as [`request_to_curl`]
-/// does, which copies it.
+/// Everything before the body is one owned piece. The spans of the body between
+/// single quotes (and invalid sequences) of at least `ZERO_COPY_MIN` bytes are
+/// not copied: they are slices of `body`. The shorter ones and the `'\''`
+/// escapes between them go into owned pieces, so a body full of quotes does not
+/// become a list of tiny ones, and the whole quoted copy is never one buffer.
 #[must_use]
 pub fn request_to_curl_chunks(
     url: &str,
@@ -186,106 +219,34 @@ pub fn request_to_curl_chunks(
     head.push_str(" -d ");
     let mut chunks = vec![Bytes::from(head)];
 
-    let Ok(text) = std::str::from_utf8(body) else {
-        push_lossy_quoted(body, &mut chunks);
-        return chunks;
-    };
-
-    if text.is_empty() {
+    if body.is_empty() {
         chunks.push(Bytes::from_static(b"''"));
-    } else if text.bytes().all(is_safe_byte) {
+        return chunks;
+    }
+    if body.iter().all(|b| is_safe_byte(*b)) {
         chunks.push(body.clone());
+        return chunks;
+    }
+    let mut quoted = Quoted {
+        body,
+        chunks: &mut chunks,
+        // Room for both quotes and a few escapes.
+        window: Vec::with_capacity(WINDOW.min(body.len() + 16)),
+    };
+    quoted.put(b"'");
+    if let Ok(text) = std::str::from_utf8(body) {
+        quoted.text(text);
     } else {
-        // Spans of at least ZERO_COPY_MIN bytes are shared with the body.
-        // The shorter spans and the escapes between two shared spans go
-        // into one owned buffer, so a body full of quotes does not become a
-        // list of tiny pieces. A first pass sizes each buffer exactly: a
-        // `Bytes` made from a `Vec` keeps all of its capacity.
-        let mut sizes = Vec::new();
-        let mut size = 1; // the opening quote
-        for_each_span(text, |span, quoted| {
-            if span.len() >= ZERO_COPY_MIN {
-                sizes.push(size);
-                size = 0;
-            } else {
-                size += span.len();
+        for part in body.utf8_chunks() {
+            quoted.text(part.valid());
+            if !part.invalid().is_empty() {
+                quoted.put("\u{FFFD}".as_bytes());
             }
-            if quoted {
-                size += QUOTE_ESCAPE.len();
-            }
-        });
-        sizes.push(size + 1); // the closing quote
-
-        let mut sizes = sizes.into_iter();
-        let mut buf = Vec::with_capacity(sizes.next().unwrap_or(0));
-        buf.push(b'\'');
-        for_each_span(text, |span, quoted| {
-            if span.len() >= ZERO_COPY_MIN {
-                let next = Vec::with_capacity(sizes.next().unwrap_or(0));
-                chunks.push(Bytes::from(std::mem::replace(&mut buf, next)));
-                chunks.push(body.slice(span));
-            } else {
-                buf.extend_from_slice(&body[span]);
-            }
-            if quoted {
-                buf.extend_from_slice(QUOTE_ESCAPE);
-            }
-        });
-        buf.push(b'\'');
-        chunks.push(Bytes::from(buf));
+        }
     }
+    quoted.put(b"'");
+    quoted.flush(0);
     chunks
-}
-
-/// Append `piece` to the window `buf`, handing each full window to `chunks`.
-fn put_windowed(buf: &mut Vec<u8>, chunks: &mut Vec<Bytes>, mut piece: &[u8]) {
-    while !piece.is_empty() {
-        let take = piece.len().min(WINDOW - buf.len());
-        buf.extend_from_slice(&piece[..take]);
-        piece = &piece[take..];
-        if buf.len() == WINDOW {
-            let next = Vec::with_capacity(WINDOW);
-            chunks.push(Bytes::from(std::mem::replace(buf, next)));
-        }
-    }
-}
-
-/// Quote `body`, which is not valid UTF-8, as `push_quoted` would quote its
-/// `String::from_utf8_lossy`, but one window at a time: the whole lossy copy
-/// is never held. Valid spans of at least [`ZERO_COPY_MIN`] bytes between
-/// quotes are shared with `body`.
-fn push_lossy_quoted(body: &Bytes, chunks: &mut Vec<Bytes>) {
-    let mut buf = Vec::with_capacity(WINDOW.min(body.len() + 16));
-    put_windowed(&mut buf, chunks, b"'");
-    let mut offset = 0;
-    for part in body.utf8_chunks() {
-        let valid = part.valid();
-        let base = offset;
-        for_each_span(valid, |span, quoted| {
-            if span.len() >= ZERO_COPY_MIN {
-                if !buf.is_empty() {
-                    chunks.push(Bytes::from(std::mem::take(&mut buf)));
-                }
-                chunks.push(body.slice(base + span.start..base + span.end));
-                buf = Vec::with_capacity(WINDOW);
-            } else {
-                put_windowed(&mut buf, chunks, &valid.as_bytes()[span]);
-            }
-            if quoted {
-                put_windowed(&mut buf, chunks, QUOTE_ESCAPE);
-            }
-        });
-        offset += valid.len();
-        if !part.invalid().is_empty() {
-            put_windowed(&mut buf, chunks, "\u{FFFD}".as_bytes());
-            offset += part.invalid().len();
-        }
-    }
-    put_windowed(&mut buf, chunks, b"'");
-    if !buf.is_empty() {
-        buf.shrink_to_fit();
-        chunks.push(Bytes::from(buf));
-    }
 }
 
 /// Render a response body for the log.
