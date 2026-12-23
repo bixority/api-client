@@ -11,19 +11,15 @@ readme = "README.md"
 repository = "https://github.com/bixority/api-client"
 version = "0.5.2"
 
-[lib]
-name = "api_client"
-
-
 [dependencies]
 bytes = "1.12"
-chrono = { version = "0.4", optional = true }
-futures = "0.3"
+chrono = { version = "0.4", default-features = false, features = ["alloc", "now"], optional = true }
+futures = { version = "0.3", default-features = false, features = ["std"] }
 http = "1.6"
 object-storage-client = { version = "0.5.4", registry = "bixority-codeberg", default-features = false, features = ["s3"], optional = true }
 percent-encoding = { version = "2.3", optional = true }
 reqwest = { version = "0.13", features = ["json", "cookies", "rustls", "stream", "http2"], default-features = false }
-serde = { version = "1.0", features = ["derive"] }
+serde = "1.0"
 serde_json = "1.0"
 thiserror = "2.0"
 tokio = { version = "1.55", features = ["sync", "time", "rt"] }
@@ -34,11 +30,13 @@ uuid = { version = "1.29", features = ["v4"], optional = true }
 [dev-dependencies]
 # The Azurite integration test writes the audit log to `az://`, a backend that
 # `audit` does not link.
-object-storage-client = { version = "0.5.0", registry = "bixority-codeberg", default-features = false, features = ["azure"] }
-rcgen = "0.14"
+object-storage-client = { version = "0.5.4", registry = "bixority-codeberg", default-features = false, features = ["azure"] }
+# Without `ring`: the TLS stack here is aws-lc-rs.
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "crypto"] }
 rustls = "0.23"
+serde = { version = "1.0", features = ["derive"] }
 tempfile = "3"
-tokio = { version = "1.54", features = ["macros", "rt-multi-thread", "net", "io-util", "time"] }
+tokio = { version = "1.55", features = ["macros", "rt-multi-thread", "net", "io-util", "time"] }
 tokio-rustls = "0.26"
 # Benchmark and heap test only: gzip test bodies and heap counting.
 flate2 = "1"
