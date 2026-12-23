@@ -16,6 +16,7 @@ use bytes::Bytes;
 use futures::FutureExt;
 use futures::future::Either;
 use reqwest::ResponseBuilderExt;
+use reqwest::header::COOKIE;
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::Semaphore;
@@ -154,7 +155,12 @@ impl AuditLayer {
             ),
             audit => (None, audit),
         };
-        let cookie_header = self.cookies.cookie_header(&req.url);
+        // The cookies the client adds: none when the request sets its own.
+        let cookie_header = if req.headers.contains_key(COOKIE) {
+            None
+        } else {
+            self.cookies.cookie_header(&req.url)
+        };
         let cookies = cookie_header.as_ref().and_then(|h| h.to_str().ok());
 
         let mut ctx = Ctx {

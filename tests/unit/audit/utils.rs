@@ -52,6 +52,20 @@ fn test_request_to_curl() {
     );
 }
 
+/// A value that is not ASCII is sent as it is, so it is recorded too.
+#[test]
+fn a_header_value_that_is_not_ascii_is_not_recorded_as_empty() {
+    let mut headers = HeaderMap::new();
+    let value = |bytes: &[u8]| HeaderValue::from_bytes(bytes).expect("a header value");
+    headers.insert("x-name", value("J\u{101}nis".as_bytes()));
+    headers.insert("x-raw", value(b"caf\xe9"));
+    let curl = request_to_curl("https://example.com", Method::Get, &headers, None, None);
+    assert_eq!(
+        curl,
+        "curl -i -X GET https://example.com -H 'x-name: J\u{101}nis' -H 'x-raw: caf\u{fffd}'"
+    );
+}
+
 /// Every kind of credential header, and `x-test: <plain>`.
 fn credential_headers(plain: &'static str) -> HeaderMap {
     let mut headers = HeaderMap::new();

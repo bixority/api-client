@@ -91,17 +91,17 @@ fn curl_head(
     push_quoted(&mut out, &[url]);
 
     for (name, value) in headers {
-        let value_str = value.to_str().unwrap_or("");
         out.push_str(" -H ");
         if is_credential(name, value) {
-            match value_str.split_once(' ') {
+            match value.to_str().unwrap_or("").split_once(' ') {
                 Some((scheme, _)) if !scheme.is_empty() => {
                     push_quoted(&mut out, &[name.as_str(), ": ", scheme, " ", REDACTED]);
                 }
                 _ => push_quoted(&mut out, &[name.as_str(), ": ", REDACTED]),
             }
         } else {
-            push_quoted(&mut out, &[name.as_str(), ": ", value_str]);
+            let value = String::from_utf8_lossy(value.as_bytes());
+            push_quoted(&mut out, &[name.as_str(), ": ", &value]);
         }
     }
 

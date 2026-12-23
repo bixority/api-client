@@ -406,3 +406,37 @@ async fn an_auditor_that_panics_on_the_error_record_does_not_panic_the_caller() 
     assert!(matches!(sent, Err(APIClientError::Request(_))));
     settle(&client).await;
 }
+
+/// A `Cookie` header set by hand replaces the cookies of the store: the record
+/// shows what was sent, and no cookie that was not.
+#[tokio::test]
+async fn the_request_record_has_only_the_cookies_that_were_sent() {
+    let server =
+        serve(|_, _| Reply::raw(response("200 OK", &[("Set-Cookie", "stored=1")], "ok"))).await;
+    let rec = Arc::new(Recorder::default());
+    let client = client(&server.url, &rec).built();
+    for cookie in [None, None, Some("byhand=2")] {
+        let mut call = client.get("/x").audit(AuditConfig::new("t"));
+        if let Some(cookie) = cookie {
+            call = call.header("cookie", cookie);
+        }
+        call.send()
+            .await
+            .expect("send")
+            .bytes()
+            .await
+            .expect("bytes");
+        settle(&client).await;
+    }
+    let requests = rec.stored("_request.txt");
+    for (i, (_, record)) in requests.iter().enumerate() {
+        let record = String::from_utf8_lossy(record);
+        for cookie in ["stored=1", "byhand=2"] {
+            assert_eq!(
+                record.contains(cookie),
+                server.request(i).contains(cookie),
+                "{cookie} in the record of request {i}: {record}"
+            );
+        }
+    }
+}
