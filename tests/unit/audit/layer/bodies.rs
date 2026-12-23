@@ -295,14 +295,15 @@ struct Failing {
 }
 
 impl crate::audit::Auditor for Failing {
-    fn write_audit_data(
+    fn write_audit_chunks(
         &self,
         path: &str,
-        data: &[u8],
+        chunks: Vec<bytes::Bytes>,
     ) -> futures::future::BoxFuture<'static, Result<(), crate::APIClientError>> {
         let failed = path.ends_with("_response.txt");
         if !failed {
-            let record = (path.to_owned(), String::from_utf8_lossy(data).into_owned());
+            let record = String::from_utf8_lossy(&chunks.concat()).into_owned();
+            let record = (path.to_owned(), record);
             self.records.lock().expect("lock").push(record);
         }
         Box::pin(async move {

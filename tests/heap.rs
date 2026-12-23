@@ -32,12 +32,13 @@ struct Counting {
 struct Handle(Arc<Counting>);
 
 impl Auditor for Handle {
-    fn write_audit_data(
+    fn write_audit_chunks(
         &self,
         _path: &str,
-        data: &[u8],
+        chunks: Vec<Bytes>,
     ) -> BoxFuture<'static, Result<(), APIClientError>> {
-        self.0.written.fetch_add(data.len(), Ordering::SeqCst);
+        let len = chunks.iter().map(Bytes::len).sum();
+        self.0.written.fetch_add(len, Ordering::SeqCst);
         async { Ok(()) }.boxed()
     }
 
@@ -64,14 +65,6 @@ impl Auditor for Handle {
 struct Stuck;
 
 impl Auditor for Stuck {
-    fn write_audit_data(
-        &self,
-        _path: &str,
-        _data: &[u8],
-    ) -> BoxFuture<'static, Result<(), APIClientError>> {
-        async { std::future::pending().await }.boxed()
-    }
-
     fn write_audit_chunks(
         &self,
         _path: &str,

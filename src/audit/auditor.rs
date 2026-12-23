@@ -6,54 +6,23 @@ use futures::{FutureExt, TryStreamExt};
 
 /// Where audit records go.
 ///
-/// The audit layer calls [`Self::write_audit_chunks`] for every record, so that
-/// is the method to override to store pieces without joining them. The other
-/// two are what its default falls back to.
-///
 /// An error is logged as a warning by the audit layer; it never fails the
-/// request.
+/// request. A write has no time limit: one that never ends keeps its room in the
+/// audit memory (see
+/// [`audit_pending_bytes`](crate::APIClientBuilder::audit_pending_bytes)).
 ///
 /// The futures may borrow the auditor and the path, so an implementation needs
 /// no copy of either; one that returns a `'static` future is accepted as well.
 pub trait Auditor: Send + Sync {
-    /// Store `data` at `path`. The future does not borrow `data`, so it copies
-    /// what it needs.
-    fn write_audit_data<'a>(
-        &'a self,
-        path: &'a str,
-        data: &[u8],
-    ) -> BoxFuture<'a, Result<(), APIClientError>>;
-
-    /// Like [`Self::write_audit_data`], but takes ownership of the data so an
-    /// implementation can store it without copying. The default borrows it.
-    fn write_audit_owned<'a>(
-        &'a self,
-        path: &'a str,
-        data: Vec<u8>,
-    ) -> BoxFuture<'a, Result<(), APIClientError>> {
-        self.write_audit_data(path, &data)
-    }
-
-    /// Like [`Self::write_audit_owned`], but the data comes as consecutive
-    /// pieces, so a large request body can be audited without first joining
-    /// it into one buffer. The stored object is the pieces concatenated.
+    /// Store a record at `path`: the `chunks`, one after the other.
     ///
-    /// The default passes a single piece straight to
-    /// [`Self::write_audit_data`], and joins several into one `Vec` for
-    /// [`Self::write_audit_owned`]; an implementation that can stream should
-    /// override it.
+    /// The chunks of a large record share memory with the body of the call.
+    /// `chunks.concat()` joins them for a backend that needs one buffer.
     fn write_audit_chunks<'a>(
         &'a self,
         path: &'a str,
         chunks: Vec<Bytes>,
-    ) -> BoxFuture<'a, Result<(), APIClientError>> {
-        if let [piece] = chunks.as_slice() {
-            return self.write_audit_data(path, piece);
-        }
-        let data = chunks.concat();
-        drop(chunks);
-        self.write_audit_owned(path, data)
-    }
+    ) -> BoxFuture<'a, Result<(), APIClientError>>;
 
     /// Whether [`Self::write_audit_stream`] stores the body at `path` without
     /// holding it all in memory. The audit layer calls it once a response body

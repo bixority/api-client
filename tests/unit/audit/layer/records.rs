@@ -5,6 +5,7 @@ use crate::unit_tests::support::raw::{raw_server, reply, send_pieces};
 use crate::unit_tests::support::recorder::Handle;
 use crate::unit_tests::support::{Reply, ok, response, serve};
 use crate::{APIClientError, Method};
+use bytes::Bytes;
 use futures::FutureExt;
 use futures::future::BoxFuture;
 use reqwest::header::HeaderMap;
@@ -220,12 +221,12 @@ type Records = Vec<(String, Vec<u8>)>;
 struct Minimal(Arc<Mutex<Records>>);
 
 impl Auditor for Minimal {
-    fn write_audit_data(
+    fn write_audit_chunks(
         &self,
         path: &str,
-        data: &[u8],
+        chunks: Vec<Bytes>,
     ) -> BoxFuture<'static, Result<(), APIClientError>> {
-        let record = (path.to_owned(), data.to_vec());
+        let record = (path.to_owned(), chunks.concat());
         self.0.lock().expect("lock").push(record);
         futures::future::ready(Ok(())).boxed()
     }
@@ -257,8 +258,6 @@ async fn an_auditor_does_not_stream_by_default() {
 /// a body that did not end normally.
 #[tokio::test]
 async fn the_default_stream_write_stores_the_whole_body_or_nothing() {
-    use bytes::Bytes;
-
     let pieces = [Ok(Bytes::from("ab")), Ok(Bytes::from("cd"))];
     let broken = Err(std::io::Error::other("cut off"));
     let auditor = Minimal::default();
@@ -271,61 +270,6 @@ async fn the_default_stream_write_stores_the_whole_body_or_nothing() {
     let cut = futures::stream::iter([Ok(Bytes::from("ab")), broken]).boxed();
     assert!(auditor.write_audit_stream("q", cut).await.is_err());
     assert_eq!(auditor.0.lock().expect("lock").len(), 1);
-}
-
-#[tokio::test]
-async fn a_single_piece_is_written_through_write_audit_data() {
-    use bytes::Bytes;
-
-    struct Probe {
-        data: Mutex<Vec<Vec<u8>>>,
-        owned: AtomicBool,
-    }
-    struct ProbeAuditor(Arc<Probe>);
-    impl Auditor for ProbeAuditor {
-        fn write_audit_data(
-            &self,
-            _path: &str,
-            data: &[u8],
-        ) -> BoxFuture<'static, Result<(), APIClientError>> {
-            self.0.data.lock().expect("lock").push(data.to_vec());
-            async { Ok(()) }.boxed()
-        }
-
-        fn write_audit_owned(
-            &self,
-            _path: &str,
-            _data: Vec<u8>,
-        ) -> BoxFuture<'static, Result<(), APIClientError>> {
-            self.0.owned.store(true, Ordering::SeqCst);
-            async { Ok(()) }.boxed()
-        }
-    }
-
-    let probe = Arc::new(Probe {
-        data: Mutex::new(Vec::new()),
-        owned: AtomicBool::new(false),
-    });
-    let auditor = ProbeAuditor(probe.clone());
-    auditor
-        .write_audit_chunks("p", vec![Bytes::from_static(b"one piece")])
-        .await
-        .expect("write");
-    assert_eq!(
-        *probe.data.lock().expect("lock"),
-        vec![b"one piece".to_vec()]
-    );
-    assert!(!probe.owned.load(Ordering::SeqCst));
-
-    // Several pieces are joined and take the owned route.
-    auditor
-        .write_audit_chunks(
-            "p",
-            vec![Bytes::from_static(b"a"), Bytes::from_static(b"b")],
-        )
-        .await
-        .expect("write");
-    assert!(probe.owned.load(Ordering::SeqCst));
 }
 
 #[test]
@@ -494,10 +438,10 @@ async fn the_error_record_of_a_call_that_is_given_up_is_not_lost() {
 async fn an_auditor_that_panics_on_the_error_record_does_not_panic_the_caller() {
     struct Panics;
     impl Auditor for Panics {
-        fn write_audit_data(
+        fn write_audit_chunks(
             &self,
             path: &str,
-            _data: &[u8],
+            _chunks: Vec<Bytes>,
         ) -> BoxFuture<'static, Result<(), APIClientError>> {
             assert!(
                 !path.ends_with("_response_error.txt"),
@@ -558,14 +502,14 @@ async fn the_request_record_of_the_last_attempt_is_the_last_written() {
     struct FirstSlow(Mutex<Vec<String>>, AtomicBool);
     struct SlowHandle(Arc<FirstSlow>);
     impl Auditor for SlowHandle {
-        fn write_audit_data(
+        fn write_audit_chunks(
             &self,
             path: &str,
-            data: &[u8],
+            chunks: Vec<Bytes>,
         ) -> BoxFuture<'static, Result<(), APIClientError>> {
             let store = self.0.clone();
             let request = path.ends_with("_request.txt");
-            let record = String::from_utf8_lossy(data).into_owned();
+            let record = String::from_utf8_lossy(&chunks.concat()).into_owned();
             async move {
                 if request {
                     if !store.1.swap(true, Ordering::SeqCst) {

@@ -1,6 +1,7 @@
 #![allow(clippy::significant_drop_tightening)]
 
 use api_client::{APIClient, APIClientError, AuditConfig, Auditor};
+use bytes::Bytes;
 use futures::future::{BoxFuture, FutureExt};
 use std::sync::Arc;
 
@@ -8,19 +9,17 @@ use std::sync::Arc;
 struct ConsoleAuditor;
 
 impl Auditor for ConsoleAuditor {
-    fn write_audit_data<'a>(
+    fn write_audit_chunks<'a>(
         &'a self,
         path: &'a str,
-        data: &[u8],
+        chunks: Vec<Bytes>,
     ) -> BoxFuture<'a, Result<(), APIClientError>> {
-        let data_len = data.len();
-        let content = String::from_utf8_lossy(data).into_owned();
-
         async move {
+            let record = chunks.concat();
             println!("--- AUDIT LOG START ---");
             println!("Path: {path}");
-            println!("Size: {data_len} bytes");
-            println!("Content:\n{content}");
+            println!("Size: {} bytes", record.len());
+            println!("Content:\n{}", String::from_utf8_lossy(&record));
             println!("--- AUDIT LOG END ---\n");
             Ok(())
         }

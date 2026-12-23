@@ -270,24 +270,6 @@ impl TestAuditor {
 }
 
 impl Auditor for TestAuditor {
-    fn write_audit_data(
-        &self,
-        path: &str,
-        data: &[u8],
-    ) -> BoxFuture<'static, Result<(), APIClientError>> {
-        let counters = Arc::clone(&self.counters);
-        let path = path.to_owned();
-        let len = data.len() as u64;
-        let delay = self.write_delay();
-        async move {
-            delay.await;
-            counters.record(&path, len);
-            Ok(())
-        }
-        .boxed()
-    }
-
-    /// Count the pieces without joining them, so the auditor itself adds no copy.
     fn write_audit_chunks(
         &self,
         path: &str,

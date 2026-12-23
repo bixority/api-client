@@ -1,7 +1,6 @@
 //! One recording auditor for the audit tests. It can slow or block its
 //! writes, stream bodies and keep what it streams, so a test sets only what it
-//! needs. Without `streams` it overrides only `write_audit_data`, so every
-//! record must arrive there.
+//! needs.
 
 use crate::audit::Auditor;
 use crate::builder::APIClientBuilder;
@@ -96,7 +95,7 @@ impl Recorder {
         }
     }
 
-    /// The records written by `write_audit_data` whose path ends with `suffix`.
+    /// The records written by `write_audit_chunks` whose path ends with `suffix`.
     pub fn stored(&self, suffix: &str) -> Vec<(String, Vec<u8>)> {
         self.entries(suffix, false)
     }
@@ -113,7 +112,7 @@ impl Recorder {
             .collect()
     }
 
-    /// Every record written by `write_audit_data`.
+    /// Every record written by `write_audit_chunks`.
     pub fn count(&self) -> usize {
         self.log
             .lock()
@@ -163,10 +162,10 @@ impl Recorder {
 pub struct Handle(pub Arc<Recorder>);
 
 impl Auditor for Handle {
-    fn write_audit_data(
+    fn write_audit_chunks(
         &self,
         path: &str,
-        data: &[u8],
+        chunks: Vec<Bytes>,
     ) -> BoxFuture<'static, Result<(), APIClientError>> {
         let rec = self.0.clone();
         let hits = rec.hits.as_ref().map_or(0, |h| h.load(Ordering::SeqCst));
@@ -174,7 +173,7 @@ impl Auditor for Handle {
         let slow = path.ends_with("_response.txt")
             && !rec.first_response_delay.is_zero()
             && !rec.slow_taken.swap(true, Ordering::SeqCst);
-        let (path, data) = (path.to_owned(), data.to_vec());
+        let (path, data) = (path.to_owned(), chunks.concat());
         async move {
             let now = rec.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
             rec.max_in_flight.fetch_max(now, Ordering::SeqCst);

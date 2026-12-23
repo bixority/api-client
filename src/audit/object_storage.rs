@@ -28,22 +28,6 @@ impl ObjectStorageAuditor {
 }
 
 impl Auditor for ObjectStorageAuditor {
-    fn write_audit_data<'a>(
-        &'a self,
-        path: &'a str,
-        data: &[u8],
-    ) -> BoxFuture<'a, Result<(), APIClientError>> {
-        self.write_audit_owned(path, data.to_vec())
-    }
-
-    fn write_audit_owned<'a>(
-        &'a self,
-        path: &'a str,
-        data: Vec<u8>,
-    ) -> BoxFuture<'a, Result<(), APIClientError>> {
-        async move { self.client.put(path, data).await.map_err(failed) }.boxed()
-    }
-
     fn write_audit_chunks<'a>(
         &'a self,
         path: &'a str,

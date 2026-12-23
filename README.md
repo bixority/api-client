@@ -222,26 +222,26 @@ When an audit name is provided in `AuditConfig`, files are uploaded using the fo
 ### Custom Auditor
 
 You can implement the `Auditor` trait to route audit entries to any backend (e.g., custom database, message queue, or 
-stdout console). The layer calls `write_audit_chunks` for every record; override it to store the pieces without
-joining them. Its default passes a single piece to `write_audit_data` and joins several for `write_audit_owned`.
+stdout console). `write_audit_chunks` gets every record as a list of pieces.
 See [examples/audit.rs](examples/audit.rs) for a complete working example.
 
 ```rust
 use api_client::{APIClient, APIClientError, Auditor};
+use bytes::Bytes;
 use futures::future::{BoxFuture, FutureExt};
 use std::sync::Arc;
 
 struct ConsoleAuditor;
 
 impl Auditor for ConsoleAuditor {
-    fn write_audit_data<'a>(
+    fn write_audit_chunks<'a>(
         &'a self,
         path: &'a str,
-        data: &[u8],
+        chunks: Vec<Bytes>,
     ) -> BoxFuture<'a, Result<(), APIClientError>> {
-        let content = String::from_utf8_lossy(data).into_owned();
         async move {
-            println!("Audit entry [{path}]:\n{content}");
+            let record = chunks.concat();
+            println!("Audit entry [{path}]:\n{}", String::from_utf8_lossy(&record));
             Ok(())
         }
         .boxed()

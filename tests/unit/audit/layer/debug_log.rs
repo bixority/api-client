@@ -171,10 +171,10 @@ async fn the_retry_log_shows_the_path_without_the_query() {
 async fn a_write_the_auditor_fails_is_reported_as_failed() {
     struct Failing;
     impl crate::audit::Auditor for Failing {
-        fn write_audit_data(
+        fn write_audit_chunks(
             &self,
             _path: &str,
-            _data: &[u8],
+            _chunks: Vec<bytes::Bytes>,
         ) -> futures::future::BoxFuture<'static, Result<(), crate::APIClientError>> {
             Box::pin(async { Err(std::io::Error::other("the store is full").into()) })
         }
