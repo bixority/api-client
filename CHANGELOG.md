@@ -1,6 +1,22 @@
 # Changelog
 
-## Unreleased
+## 0.5.2
+
+- Dependency updates.
+
+## 0.5.1
+
+### Added
+
+- An attempt that fails without a response stores a `response_error` record with the error, without the URL's query. It
+  has the id of the request record.
+
+## 0.5.0
+
+### Changed
+
+- Every `response` record starts with the status line and the headers (credentials and `set-cookie` values as
+  `<redacted>`) and a blank line; the body as received follows. It was the body alone.
 
 ### Added
 
@@ -20,6 +36,23 @@
 - `RequestBuilder::header_bytes(name, value)` sets a header from raw bytes; a value that is not a valid header value
   fails at `send()` with `InvalidHeader`, without echoing the value.
 - `RequestBuilder::raw_query(query)` sends the query exactly as given, without re-encoding it.
+
+## 0.4.1
+
+### Added
+
+- `HttpResponse::header_value(name)` borrows a header value.
+- `HttpResponse::bytes_limited(limit)` reads a body of at most `limit` bytes, and fails with
+  `APIClientError::ResponseTooLarge` on a longer one.
+- `APIClientError::is_timeout()`.
+
+## 0.4.0
+
+### Breaking changes
+
+- `ObjectStorageAuditor` takes the client of `object-storage-client` 0.5. It was 0.4.
+
+0.3.2, 0.3.3, 0.3.4 and 0.4.2 only update dependencies.
 
 ## 0.3.1
 
@@ -80,6 +113,8 @@
 ### Deprecated
 
 - `AuditConfig::path`; use `AuditConfig::with_path`.
+
+0.2.1 and 0.2.2 only update dependencies.
 
 ## 0.2.0
 

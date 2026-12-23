@@ -4,8 +4,8 @@ An HTTP API client for Rust built on `reqwest`.
 
 ## Features
 
-- **Audit**: An optional layer (`audit-core`) that logs requests as `curl` commands and pretty-prints
-  JSON responses. Credentials (`Authorization`, `Proxy-Authorization` and any header marked sensitive) are written as
+- **Audit**: An optional layer (`audit-core`) that records requests as `curl` commands and
+  responses as received. Credentials (`Authorization`, `Proxy-Authorization` and any header marked sensitive) are written as
   `<redacted>`, keeping their scheme; retry and error log lines leave out the URL's query.
 - **Custom & S3 Auditors**: The `Auditor` trait for your own backend, and `ObjectStorageAuditor` (`audit`) for
   S3/Garage object storage.
@@ -21,25 +21,33 @@ An HTTP API client for Rust built on `reqwest`.
 
 ## Installation
 
-Add `api-client` to your `Cargo.toml`:
+The crate is in the Codeberg registry of Bixority. Name the registry in `.cargo/config.toml`:
 
 ```toml
-[dependencies]
-api-client = { git = "https://github.com/bixority/api-client" }
+[registries.bixority-codeberg]
+index = "sparse+https://codeberg.org/api/packages/bixority/cargo/"
 ```
 
-To enable audit logging functionality and S3/Garage object storage integration, enable the `audit` feature:
+and add the crate to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-api-client = { git = "https://github.com/bixority/api-client", features = ["audit"] }
-object-storage-client = { version = "0.5", registry = "bixority-codeberg" }
+api-client = { version = "0.5", registry = "bixority-codeberg" }
+```
+
+For the audit log in S3/Garage object storage, enable the `audit` feature. `object-storage-client` must have the version
+`api-client` uses, or `ObjectStorageAuditor::new` does not take your client:
+
+```toml
+[dependencies]
+api-client = { version = "0.5", registry = "bixority-codeberg", features = ["audit"] }
+object-storage-client = { version = "0.5", registry = "bixority-codeberg", default-features = false, features = ["s3"] }
 ```
 
 With `audit`, `api-client` links only the S3 backend of `object-storage-client` (no CLI, encryption, GCS, Azure or HTTP
-backends), so the audit path must be an `s3://` URL. For AWS profiles that use SSO or `credential_process`, enable
-`audit-aws-profile` instead. If your own code needs other backends, enable them on your own `object-storage-client`
-dependency; Cargo unifies the features.
+backends), so the audit path must be an `s3://` or a `file://` URL. For AWS profiles that use SSO or
+`credential_process`, enable `audit-aws-profile` instead. If your own code needs other backends, enable them on your own
+`object-storage-client` dependency; Cargo unifies the features.
 
 ### Cargo features
 
@@ -50,7 +58,7 @@ dependency; Cargo unifies the features.
 | `zstd`              | yes     | Decompress `zstd` responses.                                                             |
 | `deflate`           | yes     | Decompress `deflate` responses.                                                          |
 | `audit-core`        | no      | The audit layer, the `Auditor` trait and `AuditConfig`; no storage backend is linked.    |
-| `audit`             | no      | `audit-core` plus `ObjectStorageAuditor` (S3 only).                                      |
+| `audit`             | no      | `audit-core` plus `ObjectStorageAuditor` (S3 and local files).                           |
 | `audit-aws-profile` | no      | `audit`, plus AWS profiles that use SSO or `credential_process`.                         |
 
 Compressed responses are decoded transparently and carry no `Content-Length`. To turn decompression off, use
@@ -67,13 +75,13 @@ Compressed responses are decoded transparently and carry no `Content-Length`. To
 - `http1_only()`: use HTTP/1.1 only. HTTP/2 is the default when the server offers it.
 - `http2_connection_window(u32)`: HTTP/2 connection window in bytes. The default is `(max_concurrent + 2) * 2 MiB`,
   at most `2^31 - 1`; with `max_concurrent(None)` the HTTP/2 default is kept.
-- `retry(RetryPolicy)`: attempts, delays, jitter, `Retry-After`, and the methods and statuses that are retried.
-- `queue_deadline(Duration)`: the longest wait for a concurrency permit; off by default.
-- `hold_permit_until_body_end(bool)`: keep the permit until the body is read, not only to the response head; off by
-  default.
-- `redirect_policy(RedirectPolicy)`: follow up to 10 redirects by default, or `RedirectPolicy::None`.
+- `queue_deadline(Duration)`: the longest wait for a free place under `max_concurrent`; no limit by default.
+- `hold_permit_until_body_end(bool)`: keep that place until the body has been read; off by default.
+- `retry(RetryPolicy)`: which requests are retried, when and how often.
+- `redirect_policy(RedirectPolicy)`: follow up to 10 redirects by default.
 - `cookie_store(bool)`, `use_env_proxy(bool)`: both on by default.
-- `danger_accept_invalid_certs(bool)`: off by default, for tests only.
+- `danger_accept_invalid_certs(bool)`: off by default; for test servers only.
+- `with_auditor`, `audit_body_limit`, `audit_pending_bytes`, `audit_write_limit`: see [Audit Logging](#audit-logging).
 
 ### musl builds
 
@@ -91,7 +99,7 @@ loaded from environment variables:
 S3-compatible storage (e.g., `http://localhost:3900` for Garage).
 - `S3_ACCESS_KEY_ID` (or `AWS_ACCESS_KEY_ID`): Access key ID / username.
 - `S3_SECRET_ACCESS_KEY` (or `AWS_SECRET_ACCESS_KEY`): Secret access key / password.
-- `S3_REGION` (or `AWS_REGION`): Storage region (defaults to `us-east-1` if not specified).
+- `S3_REGION` (or `AWS_REGION`, `AWS_DEFAULT_REGION`): Storage region (defaults to `us-east-1` if not specified).
 - `S3_ALLOW_HTTP`: Set to `true` to allow plain HTTP connections for local development (automatically permitted if 
 endpoint begins with `http://`).
 
@@ -107,59 +115,37 @@ export S3_ALLOW_HTTP=true
 
 ## Usage
 
-Below is a complete usage example demonstrating how to configure environment variables, initialize `APIClient` with 
-`ObjectStorageAuditor`, and execute audited HTTP requests:
+A client that stores its audit log with `ObjectStorageAuditor`, which takes its settings from the environment
+variables above:
 
-```rust
-use api_client::audit::ObjectStorageAuditor;
-use api_client::{APIClient, AuditConfig, Headers};
+```rust,no_run
+use api_client::{APIClient, AuditConfig, ObjectStorageAuditor};
 use object_storage_client::ObjectStorageClient;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // 1. Setup environment variables (typically done via shell / .env file)
-    // std::env::set_var("S3_ENDPOINT", "http://localhost:3900");
-    // std::env::set_var("S3_ACCESS_KEY_ID", "rootroot");
-    // std::env::set_var("S3_SECRET_ACCESS_KEY", "rootrootrootroot");
-    // std::env::set_var("S3_REGION", "us-east-1");
-    // std::env::set_var("S3_ALLOW_HTTP", "true");
-
-    // 2. Initialize ObjectStorageClient and ObjectStorageAuditor
-    let storage_client = ObjectStorageClient::new();
-    let auditor = ObjectStorageAuditor::new(storage_client);
-
-    // 3. Build APIClient with the auditor and custom options
-    let client = APIClient::new("https://httpbin.org".to_string())
+    let auditor = ObjectStorageAuditor::new(ObjectStorageClient::new());
+    let client = APIClient::new("https://httpbin.org")
         .timeout_secs(10)
         .max_concurrent(Some(10))
-        .pool_max_idle_per_host(5)
         .with_auditor(Arc::new(auditor))
         .build()?;
 
-    // 4. Construct request headers
-    let headers = Headers::new().authorization_bearer("your-token");
-
-    // 5. Configure audit entry name for this request
-    let audit_config = AuditConfig::new("user-login");
-
-    // 6. Execute the request
     let response = client
         .post("/post")
-        .headers(headers)
-        .json(&serde_json::json!({ "username": "alice" }))
-        .audit(audit_config)
+        .header("authorization", "Bearer your-token")
+        .json(&HashMap::from([("username", "alice")]))
+        .audit(AuditConfig::new("user-login"))
         .send()
         .await?;
-
     if response.status().is_success() {
-        let text = response.text().await?;
-        println!("Response: {}", text);
+        println!("Response: {}", response.text().await?);
     }
 
-    // 7. The audit records are written in the background: wait for them
+    // The records are written in the background.
     client.flush_audit().await;
-
     Ok(())
 }
 ```
@@ -170,17 +156,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 The client includes an auditing layer that captures:
 1. **Request:** Reconstructs the outgoing request as an executable `curl` command.
-2. **Response:** The body is stored exactly as received, at every size. On the log path (no auditor, or
+2. **Response:** The status line and the headers (credentials and `set-cookie` values as `<redacted>`), a blank line,
+   and the body exactly as received, at every size. On the log path (no auditor, or
    no audit name) the status and body go to `tracing` at `DEBUG`: JSON up to 256 KiB pretty-printed, other
    UTF-8 as is, and a body that is not UTF-8 as `<N bytes, not UTF-8>`.
 
 The response reaches the caller at once, whatever its size. The audit reads a copy of the body in a separate task.
-A body up to `APIClientBuilder::audit_body_limit` (default 4 MiB) is collected and stored under `response`, exactly as
+A body up to `APIClientBuilder::audit_body_limit` (default 4 MiB) is collected and stored under `response`, as
 received (for a compressed body, as decoded), whether or not its length was known up front. A body that turns out
 longer is stored whole when the auditor streams bodies (`Auditor::streams_bodies`, true for object storage paths that
 are not HTTP), through `Auditor::write_audit_stream`. Otherwise a `response_partial` record is stored with the head
-(credentials and `set-cookie` values replaced by `<redacted>`) and a note that the auditor does not stream.
-A response with no body (HEAD, 204, 304, `Content-Length: 0`) gets an empty `response` record.
+and a note that the auditor does not stream. The `response` record of a response with no body (HEAD, 204, 304,
+`Content-Length: 0`) is the head alone. An attempt that fails without a response gets a `response_error` record with the
+error.
 
 Nothing is dropped for load. Audit memory is bounded: all audits of a client together hold at most
 `APIClientBuilder::audit_pending_bytes` (default 64 MiB), which also caps `audit_body_limit`. A streamed response has
@@ -220,26 +208,14 @@ If no custom auditor is passed via `.with_auditor(...)`, the client automaticall
 key provided by `AuditConfig` / `AuditMetadata` without adding any prefix of its own. The root path comes from 
 `AuditConfig` (set via `API_CLIENT_AUDIT_PATH` or `AuditConfig::with_path(...)`).
 
-```rust
-use api_client::APIClient;
-use api_client::audit::ObjectStorageAuditor;
-use object_storage_client::ObjectStorageClient;
-use std::sync::Arc;
-
-let storage_client = ObjectStorageClient::new();
-let auditor = ObjectStorageAuditor::new(storage_client);
-
-let client = APIClient::new("https://api.example.com")
-    .with_auditor(Arc::new(auditor))
-    .build()?;
-```
-
 #### Audit File Path Format
 
 When an audit name is provided in `AuditConfig`, files are uploaded using the following structured path layout:
 ```text
-[{root_path}/]YYYY/MM/DD/{audit_name}/{uri_path}/{METHOD}_{YYMMDD_HHMMSS}_{request_id}_{request|response}.txt
+[{root_path}/]YYYY/MM/DD/{audit_name}/{uri_path}/{METHOD}_{YYMMDD_HHMMSS}_{request_id}_{kind}.txt
 ```
+
+`{kind}` is `request`, `response`, `response_partial` or `response_error`.
 
 ### Custom Auditor
 
@@ -271,9 +247,11 @@ impl Auditor for ConsoleAuditor {
     }
 }
 
-let client = APIClient::new("https://api.example.com".to_string())
-    .with_auditor(Arc::new(ConsoleAuditor))
-    .build()?;
+fn client() -> Result<APIClient, APIClientError> {
+    APIClient::new("https://api.example.com")
+        .with_auditor(Arc::new(ConsoleAuditor))
+        .build()
+}
 ```
 
 ### Background writes
@@ -281,17 +259,21 @@ let client = APIClient::new("https://api.example.com".to_string())
 `BackgroundAuditor` wraps any auditor and writes in the background, so a slow store does not delay a request, until its queue is full:
 
 ```rust
-use api_client::{APIClient, BackgroundAuditor, BackgroundOptions};
+use api_client::{APIClient, APIClientError, Auditor, BackgroundAuditor, BackgroundOptions};
 use std::sync::Arc;
 
-let background = BackgroundAuditor::new(Arc::new(auditor), BackgroundOptions::default());
-let client = APIClient::new("https://api.example.com")
-    .with_auditor(Arc::new(background.clone()))
-    .build()?;
+async fn run(auditor: Arc<dyn Auditor>) -> Result<(), APIClientError> {
+    let background = BackgroundAuditor::new(auditor, BackgroundOptions::default());
+    let client = APIClient::new("https://api.example.com")
+        .with_auditor(Arc::new(background.clone()))
+        .build()?;
 
-// ... requests ...
+    // ... requests ...
 
-background.flush().await; // before a clean shutdown
+    client.flush_audit().await;
+    background.flush().await; // before a clean shutdown
+    Ok(())
+}
 ```
 
 Records wait in a queue bounded by bytes (default 64 MiB); one that does not fit waits for room, as the client's own
@@ -304,16 +286,8 @@ inner auditor directly. `APIClient::flush_audit` waits for the audit tasks of th
 
 ### Per-Request Configuration
 
-Audit logging is configured per-request using `AuditConfig`:
-
-```rust
-use api_client::AuditConfig;
-
-// Name the audit entry and mute response body (e.g., for large responses or streaming)
-let audit = AuditConfig::new("file-download").mute_response();
-
-let response = client.get("/download").audit(audit).send().await?;
-```
+Audit logging is configured per request with `RequestBuilder::audit(AuditConfig)`: the audit name, the root path
+(`with_path`), and whether the response is audited (`mute_response`). The next section has an example.
 
 ## Streaming
 
@@ -326,23 +300,21 @@ Logging). Reading the body waits for the store only when the audit memory is ful
 use api_client::{APIClient, AuditConfig};
 use futures::StreamExt;
 
-let audit = AuditConfig::new("large-download").mute_response();
-let response = client.get("/stream").audit(audit).send().await?;
-
-let mut stream = response.bytes_stream()?;
-while let Some(chunk_result) = stream.next().await {
-    let chunk = chunk_result?;
-    println!("Received chunk: {} bytes", chunk.len());
+async fn download(client: &APIClient) -> Result<(), Box<dyn std::error::Error>> {
+    let audit = AuditConfig::new("large-download").mute_response();
+    let response = client.get("/stream").audit(audit).send().await?;
+    let mut stream = response.bytes_stream()?;
+    while let Some(chunk) = stream.next().await {
+        println!("Received chunk: {} bytes", chunk?.len());
+    }
+    Ok(())
 }
 ```
 
 ## Cookie Management
 
-The client manages cookies across requests automatically. To reset the session and clear stored cookies:
-
-```rust
-client.clear_cookies();
-```
+The client manages cookies across requests automatically. `client.clear_cookies()` resets the session and drops the
+stored cookies.
 
 ## Migrating from 0.1
 

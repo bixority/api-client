@@ -30,3 +30,8 @@ pub use crate::retry::RetryPolicy;
 pub use crate::types::{APIClientError, Headers, HttpResponse, Method, StatusCode};
 #[cfg(feature = "audit-core")]
 pub use crate::types::{AuditConfig, AuditMetadata};
+
+/// Compiles the examples of the README.
+#[cfg(all(doctest, feature = "audit"))]
+#[doc = include_str!("../README.md")]
+struct ReadmeExamples;
