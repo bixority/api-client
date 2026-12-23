@@ -21,6 +21,7 @@ chrono = { version = "0.4", optional = true }
 futures = "0.3"
 http = "1.6"
 object-storage-client = { version = "0.5.4", registry = "bixority-codeberg", default-features = false, features = ["s3"], optional = true }
+percent-encoding = { version = "2.3", optional = true }
 reqwest = { version = "0.13", features = ["json", "cookies", "rustls", "stream", "http2"], default-features = false }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
@@ -52,7 +53,7 @@ brotli = ["reqwest/brotli"]
 zstd = ["reqwest/zstd"]
 deflate = ["reqwest/deflate"]
 # The audit layer, the `Auditor` trait and the audit types, without any storage backend.
-audit-core = ["dep:chrono", "dep:uuid"]
+audit-core = ["dep:chrono", "dep:percent-encoding", "dep:uuid"]
 # `audit-core` plus `ObjectStorageAuditor`. It writes to S3 (`s3://`) only; the CLI,
 # encryption and the GCS, Azure and HTTP backends of object-storage-client are not linked.
 audit = ["audit-core", "dep:object-storage-client"]

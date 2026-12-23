@@ -1,5 +1,6 @@
-use crate::APIClient;
 use crate::audit::{Auditor, ObjectStorageAuditor};
+use crate::unit_tests::support::{ok, serve};
+use crate::{APIClient, AuditConfig, AuditMetadata, Method};
 use std::sync::Arc;
 
 #[tokio::test]
@@ -52,4 +53,81 @@ async fn a_write_the_store_refuses_is_an_error() {
     assert!(auditor.write_audit_chunks(path, chunks).await.is_err());
     let body = Box::pin(futures::stream::iter([Ok(bytes::Bytes::from_static(b"d"))]));
     assert!(auditor.write_audit_stream(path, body).await.is_err());
+}
+
+/// The files below `dir`, at any depth.
+fn files(dir: &std::path::Path) -> usize {
+    let entries = std::fs::read_dir(dir).expect("dir").flatten();
+    entries
+        .map(|e| {
+            if e.path().is_dir() {
+                files(&e.path())
+            } else {
+                1
+            }
+        })
+        .sum()
+}
+
+/// A call whose URI has a query, which an object URL cannot hold: both of its
+/// records are stored.
+#[tokio::test]
+async fn both_records_of_a_uri_with_a_query_are_stored() {
+    let server = serve(|_, _| ok("x")).await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let osc = object_storage_client::ObjectStorageClient::new();
+    let client = APIClient::new(&server.url)
+        .with_auditor(Arc::new(ObjectStorageAuditor::new(osc)))
+        .build()
+        .expect("client");
+    let audit = AuditConfig::new("n").with_path(format!("file://{}", dir.path().display()));
+    let call = client.get("/items?page=a/b#top").audit(audit).send();
+    call.await.expect("send").bytes().await.expect("body");
+    client.flush_audit().await;
+    assert_eq!(files(dir.path()), 2);
+}
+
+/// The store takes the key of a record whatever its name and its URI hold, and
+/// it stays below the root: a key that is refused is a record that is lost.
+#[tokio::test]
+async fn every_name_and_uri_gives_a_key_the_store_takes() {
+    let auditor = ObjectStorageAuditor::new(object_storage_client::ObjectStorageClient::new());
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut parts: Vec<String> = (0..=u8::MAX).map(|b| format!("a%{b:02x}b")).collect();
+    parts.extend((0..=u8::MAX).map(|b| format!("a{}b", char::from(b))));
+    let odd = [
+        "",
+        "/",
+        "//a//",
+        "..",
+        "/../..",
+        "%2e%2E",
+        "%2F..%2F..",
+        "..\\..",
+        "%",
+        "%2",
+        "a%2F",
+        " ",
+        "~",
+        "s3://b/../k",
+        "\u{17e}\u{101}",
+    ];
+    parts.extend(odd.map(Into::into));
+    parts.extend([300, 5000].map(|n| "\u{17e}".repeat(n)));
+    parts.push("segment/".repeat(1000));
+    for (i, part) in parts.iter().enumerate() {
+        for (name, uri) in [(part.as_str(), "/u"), ("n", part.as_str()), (part, part)] {
+            let root = dir.path().join(format!("{i}"));
+            let meta = AuditMetadata::new(name, uri)
+                .with_root_path(Some(format!("file://{}", root.display())));
+            let key = meta.path(Method::Get, "request");
+            // The limit of S3.
+            let bytes = percent_encoding::percent_decode_str(&key).count();
+            assert!(bytes <= 1024, "{bytes} bytes");
+            let stored = auditor.write_audit_data(&key, b"data").await;
+            assert!(stored.is_ok(), "{name:?} {uri:?}: {stored:?}");
+            assert_eq!(files(&root), 1, "{name:?} {uri:?}: {key}");
+            std::fs::remove_dir_all(&root).expect("remove");
+        }
+    }
 }

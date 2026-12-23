@@ -37,6 +37,24 @@ const LAYOUTS: &[(&str, &str, Option<&str>, Method, &str, &str)] = &[
         "response",
         "2026/01/02/nvd_saml/v1/items/GET_260102_030405_0123456789ab_response.txt",
     ),
+    // The object storage client refuses dots, `?` and `#`.
+    (
+        "/na?me//",
+        "/a/../b/./%2e%2E/c",
+        Some("s3://bucket"),
+        Method::Get,
+        "request",
+        "s3://bucket/2026/01/02/na_me/a/b/%252e%252E/c/GET_260102_030405_0123456789ab_request.txt",
+    ),
+    // Escapes stay as they are, unless the store could not decode them.
+    (
+        "%41",
+        "/a%20b/%C5%BE/c%2Fd/%FF/%0a",
+        None,
+        Method::Get,
+        "request",
+        "2026/01/02/%41/a%20b/%C5%BE/c%2Fd/%25FF/%250a/GET_260102_030405_0123456789ab_request.txt",
+    ),
     // A root of slashes only is no root.
     (
         "name",
@@ -84,7 +102,7 @@ fn the_request_id_is_twelve_lowercase_hex_digits() {
 fn test_audit_metadata() {
     let meta = AuditMetadata::new("test-audit", "/some/path?query=1");
     assert_eq!(meta.audit_name, "test-audit");
-    assert_eq!(meta.uri_path, "some/path?query=1");
+    assert_eq!(meta.uri_path, "some/path");
     assert_ne!(meta.date_path, "");
     assert_ne!(meta.timestamp, "");
     assert_ne!(meta.request_id, "");
@@ -92,7 +110,7 @@ fn test_audit_metadata() {
     assert_eq!(
         path,
         format!(
-            "{}/test-audit/some/path?query=1/GET_{}_{}_request.txt",
+            "{}/test-audit/some/path/GET_{}_{}_request.txt",
             meta.date_path, meta.timestamp, meta.request_id
         )
     );

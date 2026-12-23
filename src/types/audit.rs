@@ -1,5 +1,6 @@
 use crate::types::Method;
 use chrono::Utc;
+use percent_encoding::percent_decode_str;
 use std::sync::OnceLock;
 use uuid::Uuid;
 
@@ -80,6 +81,43 @@ impl Default for AuditConfig {
 /// that end its hyphenated form (its last group).
 const REQUEST_ID_LEN: usize = 12;
 
+/// The most bytes of one segment of a key that come from a name or a URI: what
+/// a file name can have.
+const SEGMENT_MAX: usize = 255;
+
+/// Where the part of a key that comes from the name and the URI ends: an S3 key
+/// has at most 1024 bytes, and the file name still follows.
+const STEM_MAX: usize = 900;
+
+/// Append the segments of `part`, each with a `/` behind it, spelled so that an
+/// object URL can hold them: a store refuses any other key, and the record
+/// would be lost. Empty segments (a request to `/`) and dots are left out, `?`,
+/// `#`, `\` and control characters become `_`, and the `%` of a segment whose
+/// escapes hide any of these, or bytes that are not UTF-8, is escaped itself.
+/// What is too long is cut; the record has the whole URL.
+fn push_segments(out: &mut String, part: &str) {
+    let skipped = |segment: &str| matches!(segment, "" | "." | "..");
+    for segment in part.split('/') {
+        let room = SEGMENT_MAX.min(STEM_MAX.saturating_sub(out.len()));
+        let segment = &segment[..segment.floor_char_boundary(room)];
+        if skipped(segment) {
+            continue;
+        }
+        let decodes = percent_decode_str(segment)
+            .decode_utf8()
+            .is_ok_and(|s| !s.contains(|c: char| c.is_control()) && !s.split('/').any(skipped));
+        for c in segment.chars() {
+            match c {
+                '%' if !decodes => out.push_str("%25"),
+                '?' | '#' | '\\' => out.push('_'),
+                c if c.is_control() => out.push('_'),
+                c => out.push(c),
+            }
+        }
+        out.push('/');
+    }
+}
+
 /// Metadata for auditing a request/response pair.
 #[derive(Clone, Debug)]
 pub struct AuditMetadata {
@@ -92,8 +130,12 @@ pub struct AuditMetadata {
 }
 
 impl AuditMetadata {
+    /// `uri` is what the request was given. Only its path is kept: an object
+    /// URL cannot hold a query or a fragment, and `RequestBuilder::query` adds
+    /// none to the key either.
     #[must_use]
     pub fn new(audit_name: impl Into<String>, uri: &str) -> Self {
+        let path = uri.split(['?', '#']).next().unwrap_or_default();
         let now = Utc::now();
         let mut buf = Uuid::encode_buffer();
         let hex = Uuid::new_v4().simple().encode_lower(&mut buf);
@@ -104,7 +146,7 @@ impl AuditMetadata {
             date_path: now.format("%Y/%m/%d").to_string(),
             timestamp: now.format("%y%m%d_%H%M%S").to_string(),
             request_id,
-            uri_path: uri.trim_matches('/').to_owned(),
+            uri_path: path.trim_matches('/').to_owned(),
             audit_name: audit_name.into(),
         }
     }
@@ -139,14 +181,8 @@ impl AuditMetadata {
         }
         out.push_str(&self.date_path);
         out.push('/');
-        out.push_str(&self.audit_name);
-        out.push('/');
-        // Empty URI segments (a request to `/`) are skipped: an empty object
-        // path segment is refused by the object storage client.
-        for segment in self.uri_path.split('/').filter(|s| !s.is_empty()) {
-            out.push_str(segment);
-            out.push('/');
-        }
+        push_segments(&mut out, &self.audit_name);
+        push_segments(&mut out, &self.uri_path);
         let _ = write!(
             out,
             "{method}_{}_{}_{suffix}.txt",
