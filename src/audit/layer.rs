@@ -15,6 +15,7 @@ use crate::types::{APIClientError, HttpRequest, Method};
 use bytes::Bytes;
 use futures::FutureExt;
 use reqwest::ResponseBuilderExt;
+use reqwest::cookie::CookieStore;
 use reqwest::header::COOKIE;
 use std::sync::Arc;
 use std::time::Instant;
@@ -97,7 +98,7 @@ impl AuditLayer {
         let cookie_header = if req.headers.contains_key(COOKIE) {
             None
         } else {
-            self.cookies.cookie_header(&req.url)
+            self.cookies.cookies(&req.url)
         };
         let cookies = cookie_header.as_ref().and_then(|h| h.to_str().ok());
         // Waits only when the audit memory is full.

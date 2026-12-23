@@ -5,7 +5,7 @@ use url::Url;
 
 #[test]
 fn test_cookie_jar_clear() -> Result<(), Box<dyn std::error::Error>> {
-    let jar = CookieJar::new();
+    let jar = CookieJar::default();
     let url = Url::parse("https://example.com")?;
 
     // Set a cookie
@@ -23,7 +23,7 @@ fn test_cookie_jar_clear() -> Result<(), Box<dyn std::error::Error>> {
 
 #[test]
 fn test_cookie_header() -> Result<(), Box<dyn std::error::Error>> {
-    let jar = CookieJar::new();
+    let jar = CookieJar::default();
     let url = Url::parse("https://example.com")?;
 
     let headers = [
@@ -32,7 +32,7 @@ fn test_cookie_header() -> Result<(), Box<dyn std::error::Error>> {
     ];
     jar.set_cookies(&mut headers.iter(), &url);
 
-    let cookie = jar.cookie_header(&url).ok_or("missing cookie header")?;
+    let cookie = jar.cookies(&url).ok_or("missing cookie header")?;
     let cookie_str = cookie.to_str()?;
     assert!(cookie_str.contains("a=1"));
     assert!(cookie_str.contains("b=2"));

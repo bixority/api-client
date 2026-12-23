@@ -13,10 +13,6 @@ pub struct CookieJar {
 }
 
 impl CookieJar {
-    pub(crate) fn new() -> Self {
-        Self::default()
-    }
-
     fn read(&self) -> RwLockReadGuard<'_, Jar> {
         self.inner.read().unwrap_or_else(PoisonError::into_inner)
     }
@@ -26,11 +22,6 @@ impl CookieJar {
         let mut guard = self.inner.write().unwrap_or_else(PoisonError::into_inner);
         *guard = Jar::default();
     }
-
-    /// Return the `Cookie` header value that would be sent for `url`, if any.
-    pub(crate) fn cookie_header(&self, url: &Url) -> Option<HeaderValue> {
-        self.read().cookies(url)
-    }
 }
 
 impl CookieStore for CookieJar {
@@ -39,6 +30,6 @@ impl CookieStore for CookieJar {
     }
 
     fn cookies(&self, url: &Url) -> Option<HeaderValue> {
-        self.cookie_header(url)
+        self.read().cookies(url)
     }
 }

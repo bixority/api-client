@@ -262,7 +262,7 @@ impl APIClientBuilder {
     ///
     /// Returns an error if the underlying HTTP client fails to initialize.
     pub fn build(self) -> Result<APIClient, APIClientError> {
-        let cookies = Arc::new(CookieJar::new());
+        let cookies = Arc::new(CookieJar::default());
         let mut client_builder = reqwest::Client::builder()
             .timeout(Duration::from_secs(self.timeout_secs))
             .connect_timeout(Duration::from_secs(self.connect_timeout_secs))
@@ -313,7 +313,6 @@ impl APIClientBuilder {
             transport,
             semaphore: self.max_concurrent.map(|n| Arc::new(limiter(n))),
             cookies,
-            cookie_store: self.cookie_store,
             retry: self.retry,
             queue_deadline: self.queue_deadline,
             hold_permit_default: self.hold_permit_until_body_end,
