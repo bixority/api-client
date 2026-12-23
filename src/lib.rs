@@ -26,9 +26,9 @@ pub use crate::client::APIClient;
 pub(crate) use crate::client::ClientInner;
 pub use crate::request_builder::RequestBuilder;
 pub use crate::retry::RetryPolicy;
-pub use crate::types::{APIClientError, Headers, HttpResponse, Method, StatusCode};
 #[cfg(feature = "audit-core")]
-pub use crate::types::{AuditConfig, AuditMetadata};
+pub use crate::types::AuditConfig;
+pub use crate::types::{APIClientError, Headers, HttpResponse, Method, StatusCode};
 
 /// Compiles the examples of the README.
 #[cfg(all(doctest, feature = "audit"))]

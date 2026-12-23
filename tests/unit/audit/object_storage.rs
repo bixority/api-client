@@ -1,6 +1,7 @@
 use crate::audit::{Auditor, ObjectStorageAuditor};
+use crate::types::new_key_stem;
 use crate::unit_tests::support::{ok, serve};
-use crate::{APIClient, AuditConfig, AuditMetadata, Method};
+use crate::{APIClient, AuditConfig, Method};
 use std::sync::Arc;
 
 #[tokio::test]
@@ -103,9 +104,8 @@ async fn every_name_and_uri_gives_a_key_the_store_takes() {
     for (i, part) in parts.iter().enumerate() {
         for (name, uri) in [(part.as_str(), "/u"), ("n", part.as_str()), (part, part)] {
             let root = dir.path().join(format!("{i}"));
-            let meta = AuditMetadata::new(name, uri)
-                .with_root_path(Some(format!("file://{}", root.display())));
-            let key = meta.path(Method::Get, "request");
+            let url = format!("file://{}", root.display());
+            let key = new_key_stem(Some(&url), name, uri, Method::Get) + "response_partial.txt";
             // The limit of S3.
             let bytes = percent_encoding::percent_decode_str(&key).count();
             assert!(bytes <= 1024, "{bytes} bytes");

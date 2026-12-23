@@ -1,7 +1,7 @@
 use crate::types::Method;
-use chrono::{Datelike, Timelike, Utc};
+use chrono::{DateTime, Datelike, Timelike, Utc};
 use percent_encoding::percent_decode_str;
-use std::fmt::{Display, Write as _};
+use std::fmt::Write as _;
 use std::sync::OnceLock;
 use uuid::Uuid;
 
@@ -117,93 +117,24 @@ fn push_segments(out: &mut String, part: &str) {
     }
 }
 
-/// Metadata for auditing a request/response pair.
-#[derive(Clone, Debug)]
-pub struct AuditMetadata {
-    pub root_path: Option<String>,
-    pub date_path: String,
-    pub timestamp: String,
-    pub request_id: String,
-    pub uri_path: String,
-    pub audit_name: String,
-}
-
-impl AuditMetadata {
-    #[must_use]
-    pub fn new(audit_name: impl Into<String>, uri: &str) -> Self {
-        let now = Utc::now();
-        let mut buf = Uuid::encode_buffer();
-        let hex = Uuid::new_v4().simple().encode_lower(&mut buf);
-        let request_id = hex[hex.len() - REQUEST_ID_LEN..].to_owned();
-
-        Self {
-            root_path: None,
-            date_path: now.format("%Y/%m/%d").to_string(),
-            timestamp: now.format("%y%m%d_%H%M%S").to_string(),
-            request_id,
-            uri_path: uri.trim_matches('/').to_owned(),
-            audit_name: audit_name.into(),
-        }
-    }
-
-    #[must_use]
-    pub fn with_root_path(mut self, root_path: Option<String>) -> Self {
-        self.root_path = root_path;
-        self
-    }
-
-    #[must_use]
-    pub fn path(&self, method: Method, suffix: &str) -> String {
-        let mut out = key_stem(
-            self.root_path.as_deref(),
-            &self.date_path,
-            &self.audit_name,
-            &self.uri_path,
-            method,
-            &self.timestamp,
-            &self.request_id,
-        );
-        out.push_str(suffix);
-        out.push_str(".txt");
-        out
-    }
-}
-
 /// What the keys of the records of a new request start with; only what kind of
-/// record it is follows. Written in one go: it is what [`AuditMetadata::path`]
-/// makes of its parts, without them.
+/// record it is follows.
 pub fn new_key_stem(root: Option<&str>, name: &str, uri: &str, method: Method) -> String {
-    let now = Utc::now();
-    let (year, month, day) = (now.year(), now.month(), now.day());
     let mut buf = Uuid::encode_buffer();
     let hex = Uuid::new_v4().simple().encode_lower(&mut buf);
-    key_stem(
-        root,
-        format_args!("{year:04}/{month:02}/{day:02}"),
-        name,
-        uri,
-        method,
-        format_args!(
-            "{:02}{month:02}{day:02}_{:02}{:02}{:02}",
-            year % 100,
-            now.hour(),
-            now.minute(),
-            now.second()
-        ),
-        &hex[hex.len() - REQUEST_ID_LEN..],
-    )
+    let id = &hex[hex.len() - REQUEST_ID_LEN..];
+    key_stem(root, name, uri, method, Utc::now(), id)
 }
 
 /// `[{root}/]{date}/{name}/{uri}/{METHOD}_{timestamp}_{id}_`. Only the path of
 /// `uri` is kept: an object URL cannot hold a query or a fragment, and
 /// `RequestBuilder::query` adds none to the key either.
-fn key_stem(
+pub fn key_stem(
     root: Option<&str>,
-    date: impl Display,
     name: &str,
     uri: &str,
     method: Method,
-    timestamp: impl Display,
+    now: DateTime<Utc>,
     id: &str,
 ) -> String {
     let root = root.map(|r| r.trim_matches('/')).filter(|r| !r.is_empty());
@@ -213,9 +144,16 @@ fn key_stem(
         out.push_str(root);
         out.push('/');
     }
-    let _ = write!(out, "{date}/");
+    let (year, month, day) = (now.year(), now.month(), now.day());
+    let (hour, minute, second) = (now.hour(), now.minute(), now.second());
+    // By hand: the formatter of `chrono` parses its pattern on every call.
+    let _ = write!(out, "{year:04}/{month:02}/{day:02}/");
     push_segments(&mut out, name);
     push_segments(&mut out, uri.split(['?', '#']).next().unwrap_or_default());
-    let _ = write!(out, "{method}_{timestamp}_{id}_");
+    let _ = write!(
+        out,
+        "{method}_{:02}{month:02}{day:02}_{hour:02}{minute:02}{second:02}_{id}_",
+        year % 100
+    );
     out
 }

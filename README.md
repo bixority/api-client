@@ -207,7 +207,7 @@ If no custom auditor is passed via `.with_auditor(...)`, the client automaticall
 ### Object Storage Auditor (S3 / Garage)
 
 `ObjectStorageAuditor` uploads audit files to any S3-compatible object storage. It writes each audit object under the 
-key provided by `AuditConfig` / `AuditMetadata` without adding any prefix of its own. The root path comes from 
+key shown below, without any prefix of its own. The root path comes from
 `AuditConfig` (set via `API_CLIENT_AUDIT_PATH` or `AuditConfig::with_path(...)`).
 
 #### Audit File Path Format
