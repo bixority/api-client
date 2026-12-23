@@ -146,6 +146,11 @@ impl APIClientBuilder {
     /// waiting for the store hold no read buffers.
     /// Measured: 10 to 20 MiB over a 64 MiB budget with 16 large responses held
     /// by a slow store.
+    ///
+    /// Nor does it count what a streaming auditor took from a body: the
+    /// `ObjectStorageAuditor` holds up to about 40 MiB for each long body it
+    /// streams (parts of 8 MiB). With a slow store, 8 long downloads held 283
+    /// MiB beside a budget of 16 MiB.
     #[must_use]
     pub const fn audit_pending_bytes(mut self, bytes: u64) -> Self {
         self.audit.pending_bytes = bytes;

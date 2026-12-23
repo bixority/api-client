@@ -171,7 +171,9 @@ and a note that the auditor does not stream. The `response` record of a response
 error.
 
 Nothing is dropped for load. Audit memory is bounded: all audits of a client together hold at most
-`APIClientBuilder::audit_pending_bytes` (default 64 MiB), which also caps `audit_body_limit`. A streamed response has
+`APIClientBuilder::audit_pending_bytes` (default 64 MiB), which also caps `audit_body_limit`. What a streaming auditor
+took from a body no longer counts: `ObjectStorageAuditor` holds up to about 40 MiB more (four parts of 8 MiB being
+uploaded and one being filled) for each long body it streams. A streamed response has
 no limit of its own: one slow download can fill the whole budget, and other calls then wait for that store as well.
 With a store that keeps up, no caller waits. When the memory is full, `send()` or the read of a body waits until the store has made room, and then
 only for that: the caller is slowed to the rate of the store, and no record is lost. A body that may be collected
