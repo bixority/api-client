@@ -81,3 +81,33 @@ jobs:
         run: cargo publish --registry bixority-codeberg
         env:
           CARGO_REGISTRIES_BIXORITY_CODEBERG_TOKEN: Bearer ${{ secrets.CODEBERG_TOKEN }}
+
+  # Merges a Dependabot PR once the jobs above have passed for it. It runs on
+  # `pull_request`, never on `pull_request_target`, so a PR from a fork gets no
+  # write token. `github.actor` alone is not enough: it is whoever triggered the
+  # latest event, not the author of the PR.
+  dependabot-merge:
+    name: Approve and merge (Dependabot)
+    needs:
+      - test
+      - lint
+    if: >-
+      github.event_name == 'pull_request'
+      && github.event.pull_request.user.login == 'dependabot[bot]'
+      && github.actor == 'dependabot[bot]'
+      && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Approve and merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          gh pr review "$PR" --approve --body "Automated approval: tests passed for Dependabot update."
+          # Exactly the commit that was tested.
+          gh pr merge "$PR" --merge --match-head-commit "$SHA"
