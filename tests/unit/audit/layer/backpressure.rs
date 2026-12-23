@@ -131,10 +131,10 @@ async fn a_body_read_halfway_does_not_keep_the_next_one_from_starting() {
     settle(&client).await;
 }
 
-/// The deadlock guard. A body of unknown length reserves the room it may
-/// need whole before its first chunk reaches the caller; reserved chunk by
-/// chunk instead, bodies half read would hold the budget while their
-/// callers wait for each other, and none would ever end. The budget here
+/// The deadlock guard. A body of unknown length promises the most it may
+/// collect before its first chunk reaches the caller; without the promise,
+/// bodies half read would hold the budget while their callers wait for each
+/// other, and none would ever end. The budget here
 /// holds two bodies of the limit, the callers twelve.
 #[tokio::test]
 async fn bodies_of_unknown_length_that_do_not_fit_together_all_complete() {

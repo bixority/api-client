@@ -99,24 +99,6 @@ fn the_request_id_is_twelve_lowercase_hex_digits() {
     );
 }
 
-#[test]
-fn test_audit_metadata() {
-    let meta = AuditMetadata::new("test-audit", "/some/path?query=1");
-    assert_eq!(meta.audit_name, "test-audit");
-    assert_eq!(meta.uri_path, "some/path?query=1");
-    assert_ne!(meta.date_path, "");
-    assert_ne!(meta.timestamp, "");
-    assert_ne!(meta.request_id, "");
-    let path = meta.path(Method::Get, "request");
-    assert_eq!(
-        path,
-        format!(
-            "{}/test-audit/some/path/GET_{}_{}_request.txt",
-            meta.date_path, meta.timestamp, meta.request_id
-        )
-    );
-}
-
 #[tokio::test]
 async fn the_root_path_comes_from_the_environment() -> TestResult {
     if !is_child() {

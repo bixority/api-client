@@ -1,8 +1,7 @@
+use crate::unit_tests::support::self_signed_tls;
 use crate::{APIClient, APIClientBuilder};
-use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
-use tokio_rustls::TlsAcceptor;
 
 const MIB: u32 = 1024 * 1024;
 
@@ -90,20 +89,7 @@ fn connect_and_read_timeout_defaults() {
 async fn negotiated_alpn(
     configure: impl FnOnce(APIClientBuilder) -> APIClientBuilder,
 ) -> Result<Option<Vec<u8>>, Box<dyn std::error::Error>> {
-    let certified = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_string()])?;
-    let cert_der = certified.cert.der().clone();
-    let key_der =
-        rustls::pki_types::PrivateKeyDer::try_from(certified.signing_key.serialize_der())?;
-
-    let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::aws_lc_rs::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()?
-    .with_no_client_auth()
-    .with_single_cert(vec![cert_der.clone()], key_der)?;
-    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
-    let acceptor = TlsAcceptor::from(Arc::new(config));
-
+    let (acceptor, cert) = self_signed_tls(&[b"h2", b"http/1.1"])?;
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let port = listener.local_addr()?.port();
     let server = tokio::spawn(async move {
@@ -115,7 +101,7 @@ async fn negotiated_alpn(
 
     let client = configure(
         APIClientBuilder::new(format!("https://127.0.0.1:{port}"))
-            .add_root_certificate(reqwest::Certificate::from_der(&cert_der)?),
+            .add_root_certificate(reqwest::Certificate::from_der(&cert)?),
     )
     .timeout_secs(5)
     .build()?;

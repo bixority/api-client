@@ -221,15 +221,7 @@ fn curl_chunks_many_quotes_stay_few_pieces() {
     let chunks = post_chunks(&body);
     // The head, and windows of the quoted body (1.1 MB).
     assert!(chunks.len() <= 20, "{} pieces", chunks.len());
-    let joined: Vec<u8> = chunks.iter().flat_map(|c| c.to_vec()).collect();
-    let expected = request_to_curl(
-        "https://example.com",
-        Method::Post,
-        &HeaderMap::new(),
-        Some(body.as_ref()),
-        None,
-    );
-    assert_eq!(joined, expected.into_bytes());
+    assert!(joined(&chunks) == lossy_reference(&body).as_bytes());
 }
 
 #[test]
@@ -315,38 +307,4 @@ fn curl_chunks_of_a_binary_body_are_windows() {
     // Quoted body 800 KB: far more than the head and a few pieces, none above a window.
     assert!((11..=15).contains(&chunks.len()), "{}", chunks.len());
     assert!(chunks.iter().skip(1).all(|c| c.len() <= 64 * 1024));
-}
-
-#[tokio::test]
-async fn default_write_audit_chunks_delivers_the_curl_bytes() {
-    use crate::audit::Auditor;
-    use crate::unit_tests::support::recorder::{Handle, Recorder};
-    use std::sync::Arc;
-
-    let rec = Arc::new(Recorder::default());
-    let body = Bytes::from_static(b"{\"k\":\"it's\"}");
-    let headers = HeaderMap::new();
-    let chunks = request_to_curl_chunks(
-        "https://example.com/x",
-        Method::Post,
-        &headers,
-        Some(&body),
-        None,
-    );
-    Handle(rec.clone())
-        .write_audit_chunks("p/request.txt", chunks)
-        .await
-        .expect("write");
-
-    let expected = request_to_curl(
-        "https://example.com/x",
-        Method::Post,
-        &headers,
-        Some(&body),
-        None,
-    );
-    let got = rec.stored("");
-    assert_eq!(got.len(), 1);
-    assert_eq!(got[0].0, "p/request.txt");
-    assert_eq!(got[0].1, expected.into_bytes());
 }

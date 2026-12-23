@@ -1,9 +1,7 @@
-use crate::unit_tests::support::{Reply, ok, serve};
+use crate::unit_tests::support::{Reply, TestResult, ok, serve};
 use crate::{APIClient, APIClientError, Headers, RetryPolicy};
 use futures::StreamExt;
 use std::time::{Duration, Instant};
-
-type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 #[tokio::test]
 async fn query_pairs_are_appended_in_order_with_duplicates() -> TestResult {

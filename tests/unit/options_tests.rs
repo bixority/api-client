@@ -2,14 +2,12 @@
 //! proxy from the environment, and the header and query accessors. Every
 //! server here listens on 127.0.0.1.
 
-use crate::unit_tests::support::{Reply, is_child, ok, response, run_child, serve};
+use crate::unit_tests::support::{
+    Reply, TestResult, is_child, ok, response, run_child, self_signed_tls, serve,
+};
 use crate::{APIClient, APIClientError, RedirectPolicy, RetryPolicy};
-use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-use tokio_rustls::TlsAcceptor;
-
-type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 /// A server that answers `/` with a 302 to `/final`, and `/final` with 200.
 async fn redirecting_server() -> crate::unit_tests::support::Server {
@@ -109,21 +107,9 @@ async fn cookie_store_is_on_by_default() -> TestResult {
 }
 
 /// A TLS server with a self-signed certificate for 127.0.0.1 that answers
-/// every connection with `200 OK`. Returns its URL and the DER certificate.
-async fn self_signed_tls_server()
--> Result<(String, rustls::pki_types::CertificateDer<'static>), Box<dyn std::error::Error>> {
-    let certified = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_string()])?;
-    let cert_der = certified.cert.der().clone();
-    let key_der =
-        rustls::pki_types::PrivateKeyDer::try_from(certified.signing_key.serialize_der())?;
-    let config = rustls::ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::aws_lc_rs::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()?
-    .with_no_client_auth()
-    .with_single_cert(vec![cert_der.clone()], key_der)?;
-    let acceptor = TlsAcceptor::from(Arc::new(config));
-
+/// every connection with `200 OK`. Returns its URL.
+async fn self_signed_tls_server() -> Result<String, Box<dyn std::error::Error>> {
+    let (acceptor, _cert) = self_signed_tls(&[])?;
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let url = format!("https://{}", listener.local_addr()?);
     tokio::spawn(async move {
@@ -136,21 +122,17 @@ async fn self_signed_tls_server()
                 };
                 let mut buf = [0u8; 1024];
                 let _ = tls.read(&mut buf).await;
-                let _ = tls
-                    .write_all(
-                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
-                    )
-                    .await;
+                let _ = tls.write_all(&response("200 OK", &[], "ok")).await;
                 let _ = tls.shutdown().await;
             });
         }
     });
-    Ok((url, cert_der))
+    Ok(url)
 }
 
 #[tokio::test]
 async fn invalid_certs_are_rejected_by_default() -> TestResult {
-    let (url, _cert) = self_signed_tls_server().await?;
+    let url = self_signed_tls_server().await?;
     let client = APIClient::new(&url).timeout_secs(5).build()?;
     assert!(client.get("/").send().await.is_err());
     Ok(())
@@ -158,7 +140,7 @@ async fn invalid_certs_are_rejected_by_default() -> TestResult {
 
 #[tokio::test]
 async fn danger_accept_invalid_certs_accepts_a_self_signed_server() -> TestResult {
-    let (url, _cert) = self_signed_tls_server().await?;
+    let url = self_signed_tls_server().await?;
     let client = APIClient::new(&url)
         .danger_accept_invalid_certs(true)
         .timeout_secs(5)

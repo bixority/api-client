@@ -7,12 +7,14 @@ pub mod raw;
 #[cfg(feature = "audit-core")]
 pub mod recorder;
 
+use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio_rustls::TlsAcceptor;
 
 pub type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -153,4 +155,21 @@ pub async fn run_child(name: &'static str, key: &str, value: &str) -> TestResult
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success() && text.contains("1 passed"), "{text}");
     Ok(())
+}
+
+/// A TLS acceptor for 127.0.0.1 that offers `alpn`, and its self-signed
+/// certificate.
+pub fn self_signed_tls(
+    alpn: &[&[u8]],
+) -> Result<(TlsAcceptor, CertificateDer<'static>), Box<dyn std::error::Error>> {
+    let certified = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_string()])?;
+    let cert = certified.cert.der().clone();
+    let key = PrivateKeyDer::try_from(certified.signing_key.serialize_der())?;
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let mut config = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()?
+        .with_no_client_auth()
+        .with_single_cert(vec![cert.clone()], key)?;
+    config.alpn_protocols = alpn.iter().map(|p| p.to_vec()).collect();
+    Ok((TlsAcceptor::from(Arc::new(config)), cert))
 }
