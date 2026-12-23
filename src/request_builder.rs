@@ -66,6 +66,8 @@ impl<'a> RequestBuilder<'a> {
         K: AsRef<str>,
         V: AsRef<str>,
     {
+        // Room for a few parameters in one step.
+        self.query.reserve(64);
         let mut encoder = Serializer::for_suffix(std::mem::take(&mut self.query), 0);
         encoder.extend_pairs(pairs);
         self.query = encoder.finish();

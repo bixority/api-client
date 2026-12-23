@@ -133,12 +133,12 @@ impl APIClient {
     pub(crate) fn build_url(&self, uri: &str, query: &str) -> Result<Url, APIClientError> {
         let base = self.base_url.trim_end_matches('/');
         let path = uri.trim_start_matches('/');
-        let mut url = Url::parse(&format!("{base}/{path}"))?;
+        let mut url = Url::parse(&[base, "/", path].concat())?;
 
         if !query.is_empty() {
             match url.query().filter(|q| !q.is_empty()) {
                 Some(existing) => {
-                    let joined = format!("{existing}&{query}");
+                    let joined = [existing, "&", query].concat();
                     url.set_query(Some(&joined));
                 }
                 None => url.set_query(Some(query)),
