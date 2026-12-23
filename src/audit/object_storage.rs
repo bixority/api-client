@@ -11,6 +11,9 @@ use object_storage_client::ObjectStorageClient;
 const JOIN_BELOW: usize = 64 * 1024;
 
 /// Auditor that writes audit data to object storage.
+///
+/// The client of `object-storage-client` repeats a write that fails, for a few
+/// seconds in all. After that the record is lost and a warning is logged.
 #[derive(Clone)]
 pub struct ObjectStorageAuditor {
     client: ObjectStorageClient,

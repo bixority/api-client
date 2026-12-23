@@ -96,9 +96,10 @@ impl APIClient {
     }
 
     /// Wait until every audit record has been written: the request record, the
-    /// response body (stored once the caller has read it to its end) and the
-    /// `response_partial` record of a body that ended early. Nothing is dropped
-    /// for load: `send()` and body reads wait only while the audit memory
+    /// response body (stored once the caller has read it to its end), the
+    /// `response_partial` record of a body that ended early and the
+    /// `response_error` record of a call that failed. Nothing is dropped for
+    /// load: `send()` and body reads wait only while the audit memory
     /// ([`APIClientBuilder::audit_pending_bytes`]) is full. Call it before
     /// shutting down, or records still pending are cut off. Writes started
     /// while it waits are waited for too; it returns at once when none runs.

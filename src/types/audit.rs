@@ -29,6 +29,9 @@ pub struct AuditConfig {
 impl AuditConfig {
     /// Create a new audit configuration with the given name.
     ///
+    /// The name is part of the key of each record. What a key cannot have is
+    /// replaced or left out there, and a very long name is cut.
+    ///
     /// The audit path starts as `API_CLIENT_AUDIT_PATH`, if set (read once, see
     /// [`Self::default`]).
     #[must_use]

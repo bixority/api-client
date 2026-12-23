@@ -150,6 +150,10 @@ impl<'a> RequestBuilder<'a> {
     /// retried under the [`RetryPolicy`](crate::RetryPolicy), and the waits
     /// between attempts and for a permit are not counted, so `send()` can take
     /// a few times as long.
+    ///
+    /// A call that is dropped before its response arrives, as an outer
+    /// `tokio::time::timeout` does, leaves only the request record in the audit;
+    /// one that ends by this timeout gets a `response_error` record too.
     pub const fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = Some(timeout);
         self

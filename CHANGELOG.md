@@ -1,5 +1,35 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- A call that fails without a response returns at once. It waited until its `response_error` record was stored, and a
+  caller that gave up in between lost the record. `APIClient::flush_audit` waits for the record.
+- An audit write that fails is reported as failed. `ObjectStorageAuditor` returned `Ok`, so the `audit` event said
+  `stored`. It now returns `APIClientError::Io`; the request itself still does not fail.
+- Any audit name and any URI give a key that object storage accepts. A query, a fragment, `.` or `..` segments, control
+  characters and long paths lost both records.
+- The request record that stays is always the one of the last attempt; a slow store could keep an earlier one.
+- The recorded `curl` command shows a header value that is not ASCII; it was empty. It shows no cookies of the cookie
+  store when the request sets its own `Cookie` header, as they are not sent then.
+- `bytes_limited` with a very large limit no longer panics on a very large `Content-Length`, and it refuses an audited
+  response that declares a longer body at once, as it does any other.
+- `max_concurrent`, `audit_write_limit` and `http2_connection_window` take every value; very large ones panicked. A
+  limit of 0 counts as 1; no request was ever sent with it.
+- A header of `Headers` with an invalid name or value, such as a token with a line break, makes the request fail with
+  `InvalidHeader`. It was left out, and the request was sent without it.
+- `request_json` reports a value it cannot serialize as `APIClientError::Json`, not as `UnsupportedMethod`.
+- `json` keeps a `Content-Type` that was set before it.
+
+### Changed
+
+- Less memory: calls that wait for audit memory hold no copy of their request body, small records waiting for a slow
+  store hold no read buffers, and what a call costs besides its records counts in `audit_pending_bytes`.
+- A streamed body that the auditor fails to store gets a `response_partial` record with the note
+  `[body not stored: ...]`.
+- `text()` and `bytes()` read a body of several pieces into one buffer; it was in memory twice.
+
 ## 0.5.2
 
 - Dependency updates.
