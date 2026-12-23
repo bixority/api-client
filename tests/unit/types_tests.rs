@@ -135,9 +135,6 @@ fn test_audit_config() {
     let config = config.with_path("custom/root");
     assert_eq!(config.path, Some("custom/root".to_string()));
 
-    let config = config.path("another/root");
-    assert_eq!(config.path, Some("another/root".to_string()));
-
     let config = config.with_name("new-name");
     assert_eq!(config.name, Some("new-name".to_string()));
 

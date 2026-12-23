@@ -1,4 +1,3 @@
-#![allow(deprecated)]
 // `HttpResponse` and `APIClient` carry a permit type with a significant `Drop`.
 #![allow(clippy::significant_drop_tightening)]
 

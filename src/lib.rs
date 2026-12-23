@@ -8,7 +8,6 @@ pub mod builder;
 mod client;
 mod cookies;
 mod execute;
-mod legacy;
 mod request_builder;
 mod retry;
 mod transport;

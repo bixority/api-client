@@ -49,13 +49,6 @@ impl AuditConfig {
         self
     }
 
-    /// Set the root path for audit storage.
-    #[deprecated(since = "0.3.0", note = "use `with_path`")]
-    #[must_use]
-    pub fn path(self, path: impl Into<String>) -> Self {
-        self.with_path(path)
-    }
-
     /// Set the name for this audit entry.
     #[must_use]
     pub fn with_name(mut self, name: impl Into<String>) -> Self {

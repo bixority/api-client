@@ -6,12 +6,11 @@
 //! container runtime (`DOCKER_HOST`). The layer only logs a failed write, so
 //! only reading back proves a record was written.
 
-#![allow(deprecated)]
 #![allow(clippy::significant_drop_tightening)]
 
 mod harness;
 
-use api_client::{APIClient, AuditConfig, Headers, Method};
+use api_client::{APIClient, AuditConfig, Method};
 use harness::{Store, audited_client, mock_server};
 use object_storage_client::ObjectStorageClient;
 use std::fmt::Write as _;
@@ -23,14 +22,11 @@ const URI: &str = "/system/login";
 /// Sends one audited POST to the mock server and returns the status and body.
 async fn send(client: &APIClient, root: &str) -> (u16, String) {
     let response = client
-        .request(
-            URI,
-            Method::Post,
-            Headers::new().content_type("text/plain"),
-            Some(b"request-payload".to_vec()),
-            None,
-            Some(AuditConfig::new(AUDIT_NAME).with_path(root)),
-        )
+        .post(URI)
+        .header("content-type", "text/plain")
+        .body("request-payload")
+        .audit(AuditConfig::new(AUDIT_NAME).with_path(root))
+        .send()
         .await
         .expect("request must succeed");
     let status = response.status().as_u16();
@@ -149,14 +145,11 @@ async fn large_body_with_quotes_is_stored_byte_identical() {
     // The mock answers after one read, so the upload of the body may be cut
     // short; the request audit is what is checked.
     let _ = client
-        .request(
-            URI,
-            Method::Post,
-            Headers::new().content_type("application/json"),
-            Some(body.clone().into_bytes()),
-            None,
-            Some(AuditConfig::new(AUDIT_NAME).with_path(&root)),
-        )
+        .post(URI)
+        .header("content-type", "application/json")
+        .body(body.clone())
+        .audit(AuditConfig::new(AUDIT_NAME).with_path(&root))
+        .send()
         .await;
     client.flush_audit().await;
 

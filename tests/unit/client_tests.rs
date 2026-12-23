@@ -1,6 +1,6 @@
 use crate::APIClient;
 #[cfg(feature = "audit-core")]
-use crate::types::{AuditConfig, Headers, Method};
+use crate::types::AuditConfig;
 #[cfg(feature = "audit-core")]
 use crate::unit_tests::support::recorder::{Recorder, client};
 #[cfg(feature = "audit-core")]
@@ -52,29 +52,6 @@ fn a_client_builds_with_its_options_and_clears_its_cookies() -> Result<(), crate
     Ok(())
 }
 
-#[cfg(not(feature = "audit-core"))]
-#[tokio::test]
-async fn a_client_without_audit_sends_a_request() -> Result<(), crate::APIClientError> {
-    use crate::types::{Headers, Method};
-    use crate::unit_tests::support::{ok, serve};
-
-    let server = serve(|_, _| ok("ok")).await;
-    let client = APIClient::new(server.url.clone()).build()?;
-
-    let response = client
-        .request(
-            "/resource",
-            Method::Post,
-            Headers::new(),
-            Some(b"some body".to_vec()),
-            None,
-        )
-        .await?;
-
-    assert_eq!(response.status().as_u16(), 200);
-    Ok(())
-}
-
 /// Whether `path` is `{prefix}{date}/unittest/resource/POST_{yymmdd}_{time}_{id}_{kind}.txt`.
 #[cfg(feature = "audit-core")]
 fn is_record_path(path: &str, prefix: &str, kind: &str) -> bool {
@@ -101,8 +78,8 @@ fn is_record_path(path: &str, prefix: &str, kind: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-/// The legacy `request` writes one request and one response record, under the
-/// root path of the audit config when it has one.
+/// A call writes one request and one response record, under the root path of the
+/// audit config when it has one.
 #[cfg(feature = "audit-core")]
 #[tokio::test]
 async fn a_request_with_an_auditor_writes_a_record_pair_under_the_root()
@@ -119,16 +96,8 @@ async fn a_request_with_an_auditor_writes_a_record_pair_under_the_root()
             audit_config = audit_config.with_path(root);
         }
         // The response record is written once the body has been read.
-        let response = client
-            .request(
-                "/resource",
-                Method::Post,
-                Headers::new(),
-                Some(b"some body".to_vec()),
-                None,
-                Some(audit_config),
-            )
-            .await?;
+        let call = client.post("/resource").body("some body");
+        let response = call.audit(audit_config).send().await?;
         assert_eq!(response.bytes().await?, "ok");
         client.flush_audit().await;
 
@@ -144,36 +113,5 @@ async fn a_request_with_an_auditor_writes_a_record_pair_under_the_root()
             "{responses:?}"
         );
     }
-    Ok(())
-}
-
-#[tokio::test]
-async fn legacy_request_json_sends_json_or_says_why_not() -> Result<(), crate::APIClientError> {
-    use crate::unit_tests::support::{ok, serve};
-    use crate::{APIClientError, Headers, Method};
-    use std::collections::HashMap;
-
-    let server = serve(|_, _| ok("ok")).await;
-    let client = APIClient::new(&server.url).build()?;
-    let call = async |json: &HashMap<(u8, u8), u8>| {
-        client
-            .request_json(
-                "/j",
-                Method::Post,
-                Headers::new(),
-                Some(json),
-                None,
-                #[cfg(feature = "audit-core")]
-                None,
-            )
-            .await
-    };
-    call(&HashMap::new()).await?;
-    let sent = server.request(0).to_ascii_lowercase();
-    assert!(sent.contains("content-type: application/json\r\n") && sent.ends_with("{}"));
-
-    // A map with a key that is not a string has no JSON form.
-    let error = call(&HashMap::from([((1, 2), 3)])).await;
-    assert!(matches!(error, Err(APIClientError::Json(_))));
     Ok(())
 }
