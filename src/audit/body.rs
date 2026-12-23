@@ -3,11 +3,8 @@
 use super::budget::{Budget, Reservation};
 use super::msg::{Outcome, Piece, Span};
 use bytes::Bytes;
-use futures::future::BoxFuture;
 use futures::{Stream, StreamExt};
-use std::pin::Pin;
 use std::sync::Arc;
-use std::task::{Context, Poll};
 use tokio::sync::{mpsc, oneshot};
 
 /// How a body is audited.
@@ -29,36 +26,6 @@ pub struct Plan {
 
 /// The smallest piece a large chunk is cut into; see [`AuditBody::cap`].
 const MIN_PIECE: u64 = 16 * 1024;
-
-/// What a chunk waits for.
-#[derive(Clone, Copy)]
-enum Want {
-    /// What the body may collect at most, from the collect budget.
-    Promise,
-    /// The room of a chunk to collect, from the client budget.
-    Growth,
-    /// The room of a streamed chunk, from the client budget.
-    Room,
-}
-
-/// A chunk the caller has not got yet, for want of room in a budget.
-struct Held {
-    chunk: Bytes,
-    want: Want,
-    grant: BoxFuture<'static, Reservation>,
-}
-
-/// What offering a chunk came to.
-enum Step {
-    Sent,
-    Wait(Want, BoxFuture<'static, Reservation>),
-}
-
-/// Wait for `bytes` from `budget`, in the ordinary line or ahead of it.
-fn reserve(budget: &Arc<Budget>, bytes: u64, ahead: bool) -> BoxFuture<'static, Reservation> {
-    let budget = budget.clone();
-    Box::pin(async move { budget.reserve_at(bytes, ahead).await })
-}
 
 /// What the body has done with its chunks so far.
 enum State {
@@ -105,49 +72,36 @@ impl Collecting {
         }
     }
 
-    /// Offer `chunk` to be collected: keep it when the budgets allow, else say
-    /// what to wait for. `None`: the body can not be collected any further.
-    fn offer(
+    /// The room of the next `len` bytes, waited for when the budgets are full.
+    /// `None`: the body can not be collected any further.
+    async fn room_for(
         &mut self,
+        len: u64,
         client: &Arc<Budget>,
         promises: &Arc<Budget>,
         plan: Plan,
-        chunk: &Bytes,
-        granted: &mut Option<(Want, Reservation)>,
-    ) -> Option<Step> {
-        let len = chunk.len() as u64;
+    ) -> Option<Reservation> {
+        let started = self.collected > 0;
         if self.collected.saturating_add(len) > plan.collect {
             return None;
         }
-        if !plan.streams && self.promise.is_none() && plan.collect > 0 {
-            let promise = match granted.take() {
-                Some((Want::Promise, promise)) => Some(promise),
-                _ => promises.try_reserve(plan.collect),
+        if plan.streams {
+            // A body that holds a prefix goes on as a stream when there is no
+            // room, so that it never waits while it holds one. One that holds
+            // nothing yet waits; the store ends the wait.
+            return if started {
+                client.try_reserve(len)
+            } else {
+                Some(client.reserve(len).await)
             };
-            let Some(promise) = promise else {
-                let wait = reserve(promises, plan.collect, false);
-                return Some(Step::Wait(Want::Promise, wait));
-            };
-            self.promise = Some(promise);
         }
-        // A body that does not stream and holds a prefix goes ahead of the
-        // line: the reservation first in it may need that prefix given back,
-        // which only the end of this body does. One that holds nothing waits
-        // in the line.
-        let ahead = !plan.streams && self.collected > 0;
-        let room = match granted.take() {
-            Some((Want::Growth, room)) => room,
-            _ => match client.try_reserve_at(len, ahead) {
-                Some(room) => room,
-                // A body that streams and holds a prefix goes on as a stream
-                // instead of waiting, so that it never waits while it holds one.
-                None if plan.streams && self.collected > 0 => return None,
-                // One that holds nothing yet waits; the store ends the wait.
-                None => return Some(Step::Wait(Want::Growth, reserve(client, len, ahead))),
-            },
-        };
-        self.keep(chunk, room);
-        Some(Step::Sent)
+        if self.promise.is_none() {
+            self.promise = Some(promises.reserve(plan.collect).await);
+        }
+        // A body that holds a prefix goes ahead of the line: the reservation
+        // first in it may need that prefix given back, which only the end of
+        // this body does. One that holds nothing waits in the line.
+        Some(client.reserve_at(len, started).await)
     }
 }
 
@@ -158,14 +112,18 @@ impl Collecting {
 /// [`Collecting::promise`]) and waits for the room, which only the store can
 /// make. For one that streams, a body that holds nothing yet waits too, and one
 /// that holds a prefix is streamed from there. Past the limit each chunk
-/// reserves room first, and when there is none the caller's poll waits
-/// (`Pending`) until the store has made some.
+/// reserves room first, and when there is none the caller waits until the store
+/// has made some.
 ///
 /// Every chunk past the prefix waits only for the client budget. It is given
 /// back when the writer takes the chunk, which depends on the store alone, so
 /// the wait ends; but one slow download can fill the whole budget, and every
 /// other call that needs room then waits on that store as well.
-pub struct AuditBody<S> {
+///
+/// The waits are plain `await`s in [`Self::next`]: [`tee`] keeps that future
+/// between two polls of the caller, so a wait that is not polled for a while
+/// goes on where it was, and dropping the body drops it.
+struct AuditBody<S> {
     inner: S,
     client: Arc<Budget>,
     /// What bodies may collect at most, promised before they start.
@@ -175,8 +133,6 @@ pub struct AuditBody<S> {
     /// Bytes the caller has read.
     seen: u64,
     span: Span,
-    /// The chunk being waited for, if any.
-    held: Option<Held>,
     /// The most bytes one piece reserves: half the client budget, but at least
     /// [`MIN_PIECE`]. A larger chunk is cut (without a copy) and its pieces
     /// reserve in turn, so a body kept but not polled while it waits is granted
@@ -289,53 +245,53 @@ impl<S> AuditBody<S> {
         chunk
     }
 
-    /// `chunk` goes to the caller.
-    fn sent(&mut self, chunk: &Bytes) -> Step {
-        self.seen += chunk.len() as u64;
-        self.span.begin();
-        Step::Sent
+    /// Offer `chunk` to the audit: keep or send it once the budgets allow.
+    async fn offer(&mut self, chunk: &Bytes) {
+        let len = chunk.len() as u64;
+        if let State::Collect(collecting) = &mut self.state {
+            let room = collecting.room_for(len, &self.client, &self.promises, self.plan);
+            if let Some(room) = room.await {
+                collecting.keep(chunk, room);
+                return;
+            }
+            self.over();
+        }
+        if let State::Stream(pieces) = &self.state {
+            let room = self.client.reserve(len).await;
+            let bytes = chunk.clone();
+            if pieces.send(Piece::Data { bytes, room }).is_err() {
+                self.state = State::Done;
+            }
+        }
     }
+}
 
-    /// Offer `chunk` to the audit: keep or send it when the budgets allow, else
-    /// say what to wait for. With `granted`, that wait is over.
-    fn offer(&mut self, chunk: &Bytes, mut granted: Option<(Want, Reservation)>) -> Step {
-        loop {
-            match &mut self.state {
-                State::Collect(collecting) => {
-                    let step = collecting.offer(
-                        &self.client,
-                        &self.promises,
-                        self.plan,
-                        chunk,
-                        &mut granted,
-                    );
-                    match step {
-                        Some(Step::Sent) => return self.sent(chunk),
-                        Some(wait) => return wait,
-                        None => self.over(),
-                    }
-                }
-                State::Stream(pieces) => {
-                    let len = chunk.len() as u64;
-                    let room = match granted.take() {
-                        Some((Want::Room, room)) => room,
-                        _ => match self.client.try_reserve(len) {
-                            Some(room) => room,
-                            None => {
-                                return Step::Wait(Want::Room, reserve(&self.client, len, false));
-                            }
-                        },
-                    };
-                    let piece = Piece::Data {
-                        bytes: chunk.clone(),
-                        room,
-                    };
-                    if pieces.send(piece).is_err() {
-                        self.state = State::Done;
-                    }
-                    return self.sent(chunk);
-                }
-                State::Discard(_) | State::Done => return self.sent(chunk),
+impl<S> AuditBody<S>
+where
+    S: Stream<Item = reqwest::Result<Bytes>> + Unpin,
+{
+    /// The next chunk for the caller, once the audit has taken it.
+    async fn next(&mut self) -> Option<reqwest::Result<Bytes>> {
+        let chunk = if self.rest.is_empty() {
+            self.inner.next().await
+        } else {
+            Some(Ok(std::mem::take(&mut self.rest)))
+        };
+        match chunk {
+            Some(Ok(chunk)) => {
+                let chunk = self.cut(chunk);
+                self.offer(&chunk).await;
+                self.seen += chunk.len() as u64;
+                self.span.begin();
+                Some(Ok(chunk))
+            }
+            Some(Err(e)) => {
+                self.give_up();
+                Some(Err(e))
+            }
+            None => {
+                self.end();
+                None
             }
         }
     }
@@ -347,66 +303,10 @@ impl<S> Drop for AuditBody<S> {
     }
 }
 
-impl<S> Stream for AuditBody<S>
-where
-    S: Stream<Item = reqwest::Result<Bytes>> + Unpin,
-{
-    type Item = reqwest::Result<Bytes>;
-
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        let this = &mut *self;
-        loop {
-            if let Some(mut held) = this.held.take() {
-                let Poll::Ready(room) = held.grant.as_mut().poll(cx) else {
-                    this.held = Some(held);
-                    return Poll::Pending;
-                };
-                match this.offer(&held.chunk, Some((held.want, room))) {
-                    Step::Sent => return Poll::Ready(Some(Ok(held.chunk))),
-                    Step::Wait(want, grant) => {
-                        this.held = Some(Held {
-                            chunk: held.chunk,
-                            want,
-                            grant,
-                        });
-                    }
-                }
-                continue;
-            }
-            let next = if this.rest.is_empty() {
-                this.inner.poll_next_unpin(cx)
-            } else {
-                Poll::Ready(Some(Ok(std::mem::take(&mut this.rest))))
-            };
-            return match next {
-                Poll::Pending => Poll::Pending,
-                Poll::Ready(Some(Ok(chunk))) => {
-                    let chunk = this.cut(chunk);
-                    match this.offer(&chunk, None) {
-                        Step::Sent => Poll::Ready(Some(Ok(chunk))),
-                        Step::Wait(want, grant) => {
-                            this.held = Some(Held { chunk, want, grant });
-                            continue;
-                        }
-                    }
-                }
-                Poll::Ready(Some(Err(e))) => {
-                    this.give_up();
-                    Poll::Ready(Some(Err(e)))
-                }
-                Poll::Ready(None) => {
-                    this.end();
-                    Poll::Ready(None)
-                }
-            };
-        }
-    }
-}
-
 /// What [`tee`] makes of a response body.
 pub struct Tee<S> {
     /// The body for the caller.
-    pub(crate) caller: AuditBody<S>,
+    pub(crate) caller: S,
     /// What the audit task learns about it.
     pub(crate) rx: oneshot::Receiver<Outcome>,
 }
@@ -416,13 +316,18 @@ pub struct Tee<S> {
 /// `client` budget first, and the caller waits for it when the budget is full:
 /// the store has to make room. A body that does not stream promises its
 /// largest size from `promises` first.
-pub fn tee<S>(body: S, client: Arc<Budget>, promises: Arc<Budget>, plan: Plan) -> Tee<S>
+pub fn tee<S>(
+    body: S,
+    client: Arc<Budget>,
+    promises: Arc<Budget>,
+    plan: Plan,
+) -> Tee<impl Stream<Item = reqwest::Result<Bytes>>>
 where
     S: Stream<Item = reqwest::Result<Bytes>> + Unpin,
 {
     let (tx, rx) = oneshot::channel();
     let cap = usize::try_from((client.limit() / 2).max(MIN_PIECE)).unwrap_or(usize::MAX);
-    let caller = AuditBody {
+    let body = Box::new(AuditBody {
         inner: body,
         client,
         promises,
@@ -436,9 +341,11 @@ where
         }),
         seen: 0,
         span: Span::default(),
-        held: None,
         cap,
         rest: Bytes::new(),
-    };
+    });
+    let caller = futures::stream::unfold(body, async |mut body| {
+        body.next().await.map(|chunk| (chunk, body))
+    });
     Tee { caller, rx }
 }

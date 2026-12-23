@@ -1,8 +1,10 @@
 //! The body the caller reads: what the audit task is told, and when.
 
-use crate::audit::{Budget, Outcome, Piece, Plan, tee};
+use crate::audit::{self, Budget, Outcome, Piece, Plan, Tee};
 use bytes::Bytes;
-use futures::{FutureExt, StreamExt};
+use futures::{FutureExt, Stream, StreamExt};
+use std::pin::Pin;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// A response body of `lens.len()` chunks of the given sizes.
@@ -10,6 +12,22 @@ fn body<const N: usize>(
     lens: [usize; N],
 ) -> impl futures::Stream<Item = reqwest::Result<Bytes>> + Unpin + use<N> {
     futures::stream::iter(lens.into_iter().map(|n| Ok(Bytes::from(vec![b'x'; n]))))
+}
+
+type Body = Pin<Box<dyn Stream<Item = reqwest::Result<Bytes>>>>;
+
+/// [`audit::tee`] with the caller's body boxed, to poll it by hand.
+fn tee(
+    body: impl Stream<Item = reqwest::Result<Bytes>> + Unpin + 'static,
+    client: Arc<Budget>,
+    promises: Arc<Budget>,
+    plan: Plan,
+) -> Tee<Body> {
+    let Tee { caller, rx } = audit::tee(body, client, promises, plan);
+    Tee {
+        caller: Box::pin(caller),
+        rx,
+    }
 }
 
 const WAIT: Duration = Duration::from_secs(5);
