@@ -73,6 +73,11 @@ enum State {
     Done,
 }
 
+/// A body of at most this size is copied when it ends: its slices would keep
+/// the whole read buffer (8 KiB or more) while the record waits for the store,
+/// and the budget does not count that.
+const COPY_MAX: u64 = 4 * 1024;
+
 struct Collecting {
     tx: oneshot::Sender<Outcome>,
     prefix: Vec<Bytes>,
@@ -215,12 +220,17 @@ impl<S> AuditBody<S> {
         match std::mem::replace(&mut self.state, State::Done) {
             State::Collect(Collecting {
                 tx,
-                prefix,
+                mut prefix,
                 room,
                 promise,
-                ..
+                collected,
             }) => {
                 drop(promise);
+                if (1..=COPY_MAX).contains(&collected) {
+                    let copy = Bytes::from(prefix.concat());
+                    prefix.clear();
+                    prefix.push(copy);
+                }
                 let _ = tx.send(Outcome::Ended {
                     prefix,
                     room,

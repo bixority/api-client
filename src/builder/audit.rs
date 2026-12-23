@@ -137,7 +137,9 @@ impl APIClientBuilder {
     /// The budget counts body bytes, not the buffers they were read into. A
     /// chunk shares its read buffer with its neighbours, which is freed only
     /// when the last of them is, so the heap in use can exceed the budget by
-    /// about one read buffer (a few hundred KiB) per response being audited.
+    /// about one read buffer (a few hundred KiB) per response being audited. A
+    /// body of at most 4 KiB is copied when it ends, so that many small responses
+    /// waiting for the store hold no read buffers.
     /// Measured: 10 to 20 MiB over a 64 MiB budget with 16 large responses held
     /// by a slow store.
     #[must_use]

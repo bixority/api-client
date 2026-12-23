@@ -60,6 +60,73 @@ impl Auditor for Handle {
     }
 }
 
+/// Never ends a write, so whatever a record holds stays held.
+struct Stuck;
+
+impl Auditor for Stuck {
+    fn write_audit_data(
+        &self,
+        _path: &str,
+        _data: &[u8],
+    ) -> BoxFuture<'static, Result<(), APIClientError>> {
+        async { std::future::pending().await }.boxed()
+    }
+
+    fn write_audit_chunks(
+        &self,
+        _path: &str,
+        chunks: Vec<Bytes>,
+    ) -> BoxFuture<'static, Result<(), APIClientError>> {
+        async move {
+            std::future::pending::<()>().await;
+            drop(chunks);
+            Ok(())
+        }
+        .boxed()
+    }
+}
+
+/// Answers every request of a connection with the same 100 bytes.
+async fn serve_small() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let url = format!("http://{}", listener.local_addr().expect("addr"));
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let answer = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{}",
+                    "s".repeat(100)
+                );
+                while s.read(&mut buf).await.is_ok_and(|n| n > 0) {
+                    if s.write_all(answer.as_bytes()).await.is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    url
+}
+
+/// The record of a small response that waits for the store must not keep the
+/// read buffer the response came in (8 KiB or more), which no budget counts.
+async fn small_records_do_not_hold_read_buffers() {
+    const CALLS: usize = 300;
+    let client = APIClient::new(serve_small().await)
+        .with_auditor(Arc::new(Stuck))
+        .build()
+        .expect("client");
+    let base = ALLOC.current_usage();
+    for _ in 0..CALLS {
+        let call = client.get("/small").audit(AuditConfig::new("heap"));
+        let body = call.send().await.expect("send").bytes().await;
+        assert_eq!(body.expect("body").len(), 100);
+    }
+    let held = ALLOC.current_usage().saturating_sub(base) / CALLS;
+    assert!(held < 8 * 1024, "{held} bytes held per small response");
+}
+
 /// Serves `TOTAL` bytes with a `Content-Length`, in 64 KiB blocks, to every
 /// connection.
 async fn serve() -> String {
@@ -110,32 +177,6 @@ async fn peak_of(client: &APIClient) -> usize {
     ALLOC.peak_usage().saturating_sub(base)
 }
 
-/// Never ends a write, so whatever a record holds stays held.
-struct Stuck;
-
-impl Auditor for Stuck {
-    fn write_audit_data(
-        &self,
-        _path: &str,
-        _data: &[u8],
-    ) -> BoxFuture<'static, Result<(), APIClientError>> {
-        unreachable!("the pieces are not joined")
-    }
-
-    fn write_audit_chunks(
-        &self,
-        _path: &str,
-        chunks: Vec<Bytes>,
-    ) -> BoxFuture<'static, Result<(), APIClientError>> {
-        async move {
-            std::future::pending::<()>().await;
-            drop(chunks);
-            Ok(())
-        }
-        .boxed()
-    }
-}
-
 /// The record of a body that is not UTF-8 is a copy of it, up to three times
 /// as large. Uploads whose records wait for room must not have made it yet.
 async fn waiting_uploads_hold_no_copy(url: &str) {
@@ -164,6 +205,7 @@ async fn waiting_uploads_hold_no_copy(url: &str) {
 
 #[tokio::test]
 async fn the_audit_path_does_not_hold_a_large_body() {
+    small_records_do_not_hold_read_buffers().await;
     let url = serve().await;
     waiting_uploads_hold_no_copy(&url).await;
 
