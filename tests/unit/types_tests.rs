@@ -4,11 +4,11 @@ use crate::{Headers, HttpResponse, Method, StatusCode};
 use futures::StreamExt;
 use std::str::FromStr;
 
-fn response_of(body: &'static str) -> HttpResponse {
+fn response_of(body: impl Into<reqwest::Body>) -> HttpResponse {
     let http_resp = http::Response::builder()
         .status(200)
         .header("x-test", "value")
-        .body(reqwest::Body::from(body))
+        .body(body.into())
         .expect("Failed to build mock response");
     HttpResponse::from_reqwest(reqwest::Response::from(http_resp), None)
 }
@@ -32,6 +32,10 @@ async fn test_http_response_methods() {
         .await
         .expect("Failed to parse JSON");
     assert_eq!(json["result"], "ok");
+
+    // Invalid UTF-8 is replaced, not an error.
+    let text = response_of(&b"a\xffb"[..]).text().await;
+    assert_eq!(text.expect("text"), "a\u{FFFD}b");
 
     let mut stream = response_of("data")
         .bytes_stream()

@@ -48,12 +48,13 @@ impl<'a> RequestBuilder<'a> {
         }
     }
 
-    /// Set the query exactly as given, without a leading `?`, and send it
-    /// byte for byte: nothing is decoded or re-encoded, so `%20` and repeated
-    /// keys stay as they are. It replaces an earlier `raw_query`, and a
-    /// [`Self::query`] call after it appends to it. The URL parser still
-    /// percent-encodes a space, `"`, `#`, `<` and `>`, which cannot appear in
-    /// a query as given.
+    /// Set the query as given, without a leading `?`. What is encoded already
+    /// is not decoded or encoded again, so `%20` and repeated keys stay as they
+    /// are. It replaces an earlier `raw_query` or [`Self::query`], and a
+    /// `query` call after it appends to it. The URL parser still
+    /// percent-encodes a space, `"`, `#`, `<`, `>`, `'`, control characters and
+    /// anything that is not ASCII, and it removes tabs and line breaks: encode
+    /// those yourself when the exact bytes matter, as for a signed query.
     pub fn raw_query(mut self, query: &str) -> Self {
         query.clone_into(&mut self.query);
         self
@@ -144,8 +145,11 @@ impl<'a> RequestBuilder<'a> {
         self
     }
 
-    /// Limit this request's total time, from sending to the end of the body,
-    /// instead of the client's `timeout_secs`.
+    /// Limit the time of each attempt, from sending to the end of the body,
+    /// instead of the client's `timeout_secs`. An attempt that times out is
+    /// retried under the [`RetryPolicy`](crate::RetryPolicy), and the waits
+    /// between attempts and for a permit are not counted, so `send()` can take
+    /// a few times as long.
     pub const fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = Some(timeout);
         self

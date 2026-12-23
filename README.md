@@ -33,7 +33,7 @@ To enable audit logging functionality and S3/Garage object storage integration, 
 ```toml
 [dependencies]
 api-client = { git = "https://github.com/bixority/api-client", features = ["audit"] }
-object-storage-client = { version = "0.1", registry = "bixority-codeberg" }
+object-storage-client = { version = "0.5", registry = "bixority-codeberg" }
 ```
 
 With `audit`, `api-client` links only the S3 backend of `object-storage-client` (no CLI, encryption, GCS, Azure or HTTP
@@ -58,7 +58,7 @@ Compressed responses are decoded transparently and carry no `Content-Length`. To
 
 ### Builder options
 
-- `timeout_secs(u64)`: total request timeout, default 60.
+- `timeout_secs(u64)`: time limit of each attempt, to the end of the body, default 60.
 - `connect_timeout_secs(u64)`: connect timeout, default 10.
 - `read_timeout(Duration)`: time to the first byte and the longest gap between body chunks; off by default.
 - `max_concurrent(Option<usize>)`: concurrency limit, default `Some(10)`.
@@ -67,6 +67,13 @@ Compressed responses are decoded transparently and carry no `Content-Length`. To
 - `http1_only()`: use HTTP/1.1 only. HTTP/2 is the default when the server offers it.
 - `http2_connection_window(u32)`: HTTP/2 connection window in bytes. The default is `(max_concurrent + 2) * 2 MiB`,
   at most `2^31 - 1`; with `max_concurrent(None)` the HTTP/2 default is kept.
+- `retry(RetryPolicy)`: attempts, delays, jitter, `Retry-After`, and the methods and statuses that are retried.
+- `queue_deadline(Duration)`: the longest wait for a concurrency permit; off by default.
+- `hold_permit_until_body_end(bool)`: keep the permit until the body is read, not only to the response head; off by
+  default.
+- `redirect_policy(RedirectPolicy)`: follow up to 10 redirects by default, or `RedirectPolicy::None`.
+- `cookie_store(bool)`, `use_env_proxy(bool)`: both on by default.
+- `danger_accept_invalid_certs(bool)`: off by default, for tests only.
 
 ### musl builds
 
@@ -105,7 +112,7 @@ Below is a complete usage example demonstrating how to configure environment var
 
 ```rust
 use api_client::audit::ObjectStorageAuditor;
-use api_client::{APIClient, AuditConfig, Headers, Method};
+use api_client::{APIClient, AuditConfig, Headers};
 use object_storage_client::ObjectStorageClient;
 use std::sync::Arc;
 
@@ -131,23 +138,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .build()?;
 
     // 4. Construct request headers
-    let headers = Headers::new()
-        .content_type("application/json")
-        .authorization_bearer("your-token");
+    let headers = Headers::new().authorization_bearer("your-token");
 
     // 5. Configure audit entry name for this request
     let audit_config = AuditConfig::new("user-login");
 
     // 6. Execute the request
     let response = client
-        .request(
-            "/post",
-            Method::Post,
-            headers,
-            Some(b"{\"username\": \"alice\"}".to_vec()),
-            None, // query params
-            Some(audit_config),
-        )
+        .post("/post")
+        .headers(headers)
+        .json(&serde_json::json!({ "username": "alice" }))
+        .audit(audit_config)
+        .send()
         .await?;
 
     if response.status().is_success() {
@@ -155,12 +157,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("Response: {}", text);
     }
 
+    // 7. The audit records are written in the background: wait for them
+    client.flush_audit().await;
+
     Ok(())
 }
 ```
-
-> **Note:** If the `audit-core` feature is disabled, `APIClient::request` accepts 5 parameters (`uri`, `method`, `headers`, 
-> `body`, `query_params`) without the trailing `Option<AuditConfig>`.
 
 ## Audit Logging
 
@@ -310,16 +312,7 @@ use api_client::AuditConfig;
 // Name the audit entry and mute response body (e.g., for large responses or streaming)
 let audit = AuditConfig::new("file-download").mute_response();
 
-let response = client
-    .request(
-        "/download",
-        Method::Get,
-        Headers::new(),
-        None,
-        None,
-        Some(audit),
-    )
-    .await?;
+let response = client.get("/download").audit(audit).send().await?;
 ```
 
 ## Streaming
@@ -330,20 +323,11 @@ Logging). Reading the body waits for the store only when the audit memory is ful
 `AuditConfig::mute_response()`.
 
 ```rust
-use api_client::{APIClient, AuditConfig, Headers, Method};
+use api_client::{APIClient, AuditConfig};
 use futures::StreamExt;
 
 let audit = AuditConfig::new("large-download").mute_response();
-let response = client
-    .request(
-        "/stream",
-        Method::Get,
-        Headers::new(),
-        None,
-        None,
-        Some(audit),
-    )
-    .await?;
+let response = client.get("/stream").audit(audit).send().await?;
 
 let mut stream = response.bytes_stream()?;
 while let Some(chunk_result) = stream.next().await {

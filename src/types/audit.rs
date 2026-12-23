@@ -20,8 +20,9 @@ pub struct AuditConfig {
     pub name: Option<String>,
     /// Optional root path for audit storage.
     pub path: Option<String>,
-    /// Whether to audit the response body. If false, the response can be streamed.
-    /// The body is stored once the caller has read it to its end.
+    /// Whether to audit the response. Its body is stored once the caller has
+    /// read it to its end. If false, only the request is recorded, and the
+    /// error of a call that fails.
     pub audit_response_body: bool,
 }
 
@@ -59,7 +60,8 @@ impl AuditConfig {
         self
     }
 
-    /// Disable auditing of the response body, allowing it to be streamed.
+    /// Do not audit the response: only the request is recorded, and the error
+    /// of a call that fails.
     #[must_use]
     pub const fn mute_response(mut self) -> Self {
         self.audit_response_body = false;

@@ -1,3 +1,7 @@
+//! An HTTP client over `reqwest`: a request builder ([`APIClient`]), a
+//! concurrency limit, retries ([`RetryPolicy`]) and, with the `audit-core`
+//! feature, a record of every audited request and response.
+
 #[cfg(feature = "audit-core")]
 pub mod audit;
 pub mod builder;

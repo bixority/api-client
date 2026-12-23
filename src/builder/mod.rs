@@ -95,8 +95,9 @@ impl APIClientBuilder {
         }
     }
 
-    /// Set the default total time limit of a request in seconds, from sending
-    /// it to the end of the body. A request can override it with
+    /// Set the default time limit of each attempt in seconds, from sending the
+    /// request to the end of the body. By default a `GET` that times out is
+    /// tried 3 times, so it can take 3 times as long. A request can override it with
     /// [`RequestBuilder::timeout`](crate::RequestBuilder::timeout) or
     /// [`RequestBuilder::no_timeout`](crate::RequestBuilder::no_timeout).
     #[must_use]
@@ -157,7 +158,9 @@ impl APIClientBuilder {
 
     /// Give up waiting for a concurrency permit after `deadline`: the request
     /// then fails with [`APIClientError::QueueTimeout`] and is not sent. Off by
-    /// default, so a request waits as long as it takes.
+    /// default, so a request waits as long as it takes. A retry waits for a new
+    /// permit under the same deadline, so a request that may be retried can
+    /// fail this way after an earlier attempt was sent.
     #[must_use]
     pub const fn queue_deadline(mut self, deadline: Duration) -> Self {
         self.queue_deadline = Some(deadline);

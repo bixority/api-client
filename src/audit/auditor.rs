@@ -13,6 +13,8 @@ use futures::{FutureExt, TryStreamExt};
 /// An error is logged as a warning by the audit layer; it never fails the
 /// request.
 pub trait Auditor: Send + Sync {
+    /// Store `data` at `path`. The future does not borrow `data`, so it copies
+    /// what it needs.
     fn write_audit_data(
         &self,
         path: &str,

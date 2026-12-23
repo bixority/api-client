@@ -30,7 +30,8 @@ impl HttpResponse {
         self.status
     }
 
-    /// Get a single header value as a UTF-8 string (lossy headers are dropped).
+    /// Get a single header value as a string; `None` also when it is not
+    /// visible ASCII. [`Self::header_value`] borrows it, whatever it holds.
     #[must_use]
     pub fn header(&self, name: &str) -> Option<String> {
         self.header_value(name)
@@ -180,7 +181,7 @@ impl HttpResponse {
     ///
     /// # Errors
     ///
-    /// It never fails today.
+    /// None: the result is always `Ok`.
     pub fn bytes_stream(
         self,
     ) -> Result<impl Stream<Item = reqwest::Result<Bytes>>, APIClientError> {
