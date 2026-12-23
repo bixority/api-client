@@ -32,6 +32,12 @@ impl RedirectPolicy {
     }
 }
 
+/// A semaphore of `n` permits, brought into the range that works: with 0 every
+/// call would wait forever, and above `MAX_PERMITS` tokio panics.
+fn limiter(n: usize) -> Arc<Semaphore> {
+    Arc::new(Semaphore::new(n.clamp(1, Semaphore::MAX_PERMITS)))
+}
+
 /// Builder for [`APIClient`].
 // Each bool is an independent on/off setting, read once in `build`.
 #[allow(clippy::struct_excessive_bools)]
@@ -101,7 +107,7 @@ impl APIClientBuilder {
         self
     }
 
-    /// Set the maximum number of concurrent requests.
+    /// Set the maximum number of concurrent requests; 0 counts as 1.
     /// Use `None` to disable concurrency limiting.
     #[must_use]
     pub const fn max_concurrent(mut self, max_concurrent: Option<usize>) -> Self {
@@ -139,7 +145,8 @@ impl APIClientBuilder {
         self
     }
 
-    /// Set the HTTP/2 connection-level flow-control window in bytes.
+    /// Set the HTTP/2 connection-level flow-control window in bytes, at most
+    /// `2^31 - 1`; a larger value counts as that.
     ///
     /// The default is `(max_concurrent + 2) * 2 MiB`, at most `2^31 - 1`; with
     /// no concurrency limit and no override the HTTP/2 default is kept.
@@ -240,12 +247,15 @@ impl APIClientBuilder {
         if self.http1_only {
             return None;
         }
-        self.http2_connection_window.or_else(|| {
-            self.max_concurrent.map(|n| {
-                let window = (n as u64).saturating_add(2).saturating_mul(2 * 1024 * 1024);
-                u32::try_from(window.min(i32::MAX as u64)).unwrap_or(i32::MAX as u32)
-            })
-        })
+        let window = match self.http2_connection_window {
+            Some(bytes) => bytes as usize,
+            None => self
+                .max_concurrent?
+                .saturating_add(2)
+                .saturating_mul(2 * 1024 * 1024),
+        };
+        // The most HTTP/2 allows; h2 panics above it.
+        Some(u32::try_from(window).map_or(i32::MAX as u32, |w| w.min(i32::MAX as u32)))
     }
 
     /// Build the [`APIClient`].
@@ -301,7 +311,7 @@ impl APIClientBuilder {
             .audit
             .write_limit
             .unwrap_or_else(|| self.max_concurrent.map(|n| n.saturating_mul(2)))
-            .map(|n| Arc::new(Semaphore::new(n.max(1))));
+            .map(limiter);
         #[cfg(feature = "audit-core")]
         let transport = Transport::new(
             client,
@@ -318,7 +328,7 @@ impl APIClientBuilder {
 
         let inner = Arc::new(ClientInner {
             transport,
-            semaphore: self.max_concurrent.map(|n| Arc::new(Semaphore::new(n))),
+            semaphore: self.max_concurrent.map(limiter),
             cookies,
             cookie_store: self.cookie_store,
             default_timeout: Some(Duration::from_secs(self.timeout_secs)),

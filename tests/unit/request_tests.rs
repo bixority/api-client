@@ -202,6 +202,30 @@ async fn instant_server() -> super::support::Server {
 }
 
 #[tokio::test]
+async fn any_concurrency_limit_builds_a_client_that_sends() -> TestResult {
+    let server = instant_server().await;
+    for limit in [0, 1, usize::MAX] {
+        let client = APIClient::new(&server.url)
+            .max_concurrent(Some(limit))
+            .build()?;
+        let sent = tokio::time::timeout(Duration::from_secs(5), client.get("/").send()).await?;
+        assert_eq!(sent?.text().await?, "hello");
+    }
+    Ok(())
+}
+
+#[cfg(feature = "audit-core")]
+#[test]
+fn any_audit_write_limit_builds_a_client() -> TestResult {
+    for limit in [0, usize::MAX] {
+        APIClient::new("http://localhost")
+            .audit_write_limit(Some(limit))
+            .build()?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn permit_is_released_at_the_head_by_default() -> TestResult {
     let server = instant_server().await;
     let client = APIClient::new(&server.url)

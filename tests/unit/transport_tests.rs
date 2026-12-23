@@ -43,6 +43,16 @@ fn http2_window_is_clamped() {
     assert_eq!(b.effective_http2_connection_window(), Some(i32::MAX as u32));
 }
 
+/// h2 panics on a larger window, when the connection is made.
+#[tokio::test]
+async fn an_explicit_http2_window_is_clamped() -> Result<(), Box<dyn std::error::Error>> {
+    assert_eq!(
+        negotiated_alpn(|b| b.http2_connection_window(u32::MAX)).await?,
+        Some(b"h2".to_vec())
+    );
+    Ok(())
+}
+
 #[test]
 fn http2_window_none_without_limit_and_overridable() {
     let b = base().max_concurrent(None);
