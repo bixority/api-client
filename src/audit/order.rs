@@ -17,7 +17,8 @@ pub struct AttemptOrder {
 
 impl AttemptOrder {
     /// The place of the next attempt in the line. Take it when the attempt's
-    /// response arrives, so the places follow the attempts.
+    /// request is sent or its response arrives, so the places follow the
+    /// attempts.
     pub(crate) fn turn(&self) -> Turn {
         let (done, finished) = oneshot::channel();
         let prev = self
@@ -62,7 +63,9 @@ pub struct RequestAudit {
 #[derive(Debug)]
 pub struct Stored {
     pub(crate) meta: AuditMetadata,
-    /// Orders the writes of the attempts of the request.
+    /// Orders the writes of the request records of the attempts.
+    pub(crate) requests: AttemptOrder,
+    /// Orders the writes of the response records of the attempts.
     pub(crate) order: AttemptOrder,
 }
 
@@ -77,6 +80,7 @@ impl RequestAudit {
         } = config;
         let stored = name.as_deref().filter(|_| store).map(|name| Stored {
             meta: AuditMetadata::new(name, uri).with_root_path(path),
+            requests: AttemptOrder::default(),
             order: AttemptOrder::default(),
         });
         Self {

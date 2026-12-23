@@ -440,3 +440,60 @@ async fn the_request_record_has_only_the_cookies_that_were_sent() {
         }
     }
 }
+
+/// The attempts of a request share the key of its request record too: the one
+/// of the last attempt stays, however slow the write of an earlier one is.
+#[tokio::test]
+async fn the_request_record_of_the_last_attempt_is_the_last_written() {
+    struct FirstSlow(Mutex<Vec<String>>, AtomicBool);
+    struct SlowHandle(Arc<FirstSlow>);
+    impl Auditor for SlowHandle {
+        fn write_audit_data(
+            &self,
+            path: &str,
+            data: &[u8],
+        ) -> BoxFuture<'static, Result<(), APIClientError>> {
+            let store = self.0.clone();
+            let request = path.ends_with("_request.txt");
+            let record = String::from_utf8_lossy(data).into_owned();
+            async move {
+                if request {
+                    if !store.1.swap(true, Ordering::SeqCst) {
+                        tokio::time::sleep(Duration::from_millis(400)).await;
+                    }
+                    store.0.lock().expect("lock").push(record);
+                }
+                Ok(())
+            }
+            .boxed()
+        }
+    }
+
+    let server = serve(|n, _| {
+        if n == 0 {
+            let set = [("Set-Cookie", "attempt=1")];
+            Reply::raw(response("503 Service Unavailable", &set, "no"))
+        } else {
+            ok("hello")
+        }
+    })
+    .await;
+    let store = Arc::new(FirstSlow(Mutex::default(), AtomicBool::new(false)));
+    let retry = crate::RetryPolicy {
+        base_delay: Duration::from_millis(1),
+        ..crate::RetryPolicy::default()
+    };
+    let client = APIClient::new(&server.url)
+        .with_auditor(Arc::new(SlowHandle(store.clone())))
+        .retry(retry)
+        .built();
+    audited_get(&client, "/x")
+        .await
+        .bytes()
+        .await
+        .expect("bytes");
+    settle(&client).await;
+    let records = store.0.lock().expect("lock").clone();
+    assert_eq!(records.len(), 2);
+    assert!(records[1].contains("attempt=1"), "{records:?}");
+}
