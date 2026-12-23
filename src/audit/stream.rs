@@ -43,12 +43,6 @@ impl BodyTask {
         mut span: Span,
     ) {
         let head_bytes: u64 = prefix.iter().map(|c| c.len() as u64).sum();
-        // This attempt's record must be written after the previous attempt's,
-        // which can take a while (a write slot, the store). The caller does
-        // not wait for it: the chunks it reads wait in the channel, each
-        // holding its room in the client budget like the prefix, and the
-        // caller waits only if that fills the budget.
-        target.turn.wait().await;
         // The prefix is covered by its room, which goes back as the writer
         // takes it.
         let mut room = room;

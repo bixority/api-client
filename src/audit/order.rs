@@ -2,8 +2,6 @@
 //! writes of its attempts are made.
 
 use crate::types::{AuditConfig, AuditMetadata};
-use futures::FutureExt;
-use futures::future::Shared;
 use std::sync::{Mutex, PoisonError};
 use tokio::sync::oneshot;
 
@@ -12,7 +10,7 @@ use tokio::sync::oneshot;
 /// writer waits for the one before it, in the background.
 #[derive(Debug, Default)]
 pub struct AttemptOrder {
-    last: Mutex<Option<Shared<oneshot::Receiver<()>>>>,
+    last: Mutex<Option<oneshot::Receiver<()>>>,
 }
 
 impl AttemptOrder {
@@ -25,7 +23,7 @@ impl AttemptOrder {
             .last
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .replace(finished.shared());
+            .replace(finished);
         Turn { prev, _done: done }
     }
 }
@@ -33,17 +31,18 @@ impl AttemptOrder {
 /// One attempt's place in the line. Dropping it lets the next attempt write.
 #[derive(Debug)]
 pub struct Turn {
-    prev: Option<Shared<oneshot::Receiver<()>>>,
+    prev: Option<oneshot::Receiver<()>>,
     _done: oneshot::Sender<()>,
 }
 
 impl Turn {
     /// Wait until the attempt before this one has written. Never waits for
     /// the caller: only the audit task calls it.
-    pub(crate) async fn wait(&self) {
-        if let Some(prev) = &self.prev {
+    pub(crate) async fn wait(&mut self) {
+        if let Some(prev) = &mut self.prev {
             // The sender is only ever dropped, which is the signal.
-            let _ = prev.clone().await;
+            let _ = prev.await;
+            self.prev = None;
         }
     }
 }

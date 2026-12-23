@@ -111,7 +111,7 @@ pub async fn record_request(
     let path = store.stored().meta.path(req.method, "request");
     held.resize(bytes);
     let store = store.clone();
-    let turn = store.stored().requests.turn();
+    let mut turn = store.stored().requests.turn();
     let guard = layer.tracker.start();
     tokio::spawn(async move {
         let _guard = guard;

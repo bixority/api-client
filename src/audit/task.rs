@@ -31,20 +31,6 @@ pub struct Target {
     pub(super) headers: HeaderMap,
 }
 
-impl Target {
-    /// Write a record once the attempts before this one have written theirs:
-    /// they share their keys, and the last attempt must be the last to write.
-    async fn write<'a>(
-        &self,
-        path: &str,
-        chunks: Vec<Bytes>,
-        outcome: &'a str,
-    ) -> (Duration, &'a str) {
-        self.turn.wait().await;
-        self.store.write(path, chunks, outcome).await
-    }
-}
-
 /// Where what the task learns goes.
 pub enum Sink {
     Store(Target),
@@ -67,13 +53,21 @@ pub struct BodyTask {
 }
 
 impl BodyTask {
-    pub(super) async fn run(self, rx: oneshot::Receiver<Outcome>) {
+    pub(super) async fn run(mut self, rx: oneshot::Receiver<Outcome>) {
         // The caller's side always sends before it goes; a sender that went
         // without is as good as an incomplete body.
         let outcome = rx.await.unwrap_or(Outcome::Incomplete {
             seen: 0,
             span: Span::default(),
         });
+        // The records of the attempts of a request share their keys, and the
+        // last attempt must be the last to write. The caller does not wait for
+        // this: the chunks it reads wait in the channel, each holding its room
+        // in the client budget like the prefix, and the caller waits only if
+        // that fills the budget.
+        if let Sink::Store(target) = &mut self.sink {
+            target.turn.wait().await;
+        }
         match outcome {
             Outcome::Ended {
                 prefix,
@@ -130,7 +124,7 @@ impl BodyTask {
         let head = self.head(target);
         let head_room = target.store.layer.pending.try_reserve(head.len() as u64);
         chunks.insert(0, head);
-        let (took, outcome) = target.write(&target.response, chunks, "stored").await;
+        let (took, outcome) = target.store.write(&target.response, chunks, "stored").await;
         drop(head_room);
         drop(room);
         self.event(outcome, seen, span, Some(took));
@@ -179,6 +173,7 @@ impl BodyTask {
             .path(target.method, "response_partial");
         let record = head_record(target.version, self.status, &target.headers, note);
         let (took, outcome) = target
+            .store
             .write(&path, vec![Bytes::from(record)], outcome)
             .await;
         self.event(outcome, seen, span, Some(took));

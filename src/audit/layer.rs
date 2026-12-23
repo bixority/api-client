@@ -228,7 +228,7 @@ impl AuditLayer {
     /// wait for it. It is not reserved in the budget: it holds a few lines.
     fn write_apart(&self, store: Arc<Store>, path: String, record: String, outcome: &'static str) {
         let guard = self.tracker.start();
-        let turn = store.stored().order.turn();
+        let mut turn = store.stored().order.turn();
         tokio::spawn(async move {
             let _guard = guard;
             turn.wait().await;
