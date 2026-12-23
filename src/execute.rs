@@ -107,10 +107,7 @@ impl APIClient {
 
             let delay = policy.delay(attempt, retry_after);
             info!(
-                "Retryable {} {} for {} {}, retrying in {}ms...",
-                if attempt == 1 { "condition" } else { "error" },
-                reason,
-                method,
+                "Attempt {attempt} of {method} {} failed: {reason}; retrying in {}ms...",
                 // The path only: a query can carry personal codes.
                 req.url.path(),
                 delay.as_millis()
