@@ -28,9 +28,6 @@ url = "2.5"
 uuid = { version = "1.29", features = ["v4"], optional = true }
 
 [dev-dependencies]
-# The Azurite integration test writes the audit log to `az://`, a backend that
-# `audit` does not link.
-object-storage-client = { version = "0.5.4", registry = "bixority-codeberg", default-features = false, features = ["azure"] }
 # Without `ring`: the TLS stack here is aws-lc-rs.
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "crypto"] }
 rustls = "0.23"
@@ -41,7 +38,6 @@ tokio-rustls = "0.26"
 # Benchmark and heap test only: gzip test bodies and heap counting.
 flate2 = "1"
 peak_alloc = "0.3"
-testcontainers = { version = "0.29", default-features = false, features = ["aws-lc-rs"] }
 
 [features]
 default = ["gzip", "brotli", "zstd", "deflate"]
@@ -71,15 +67,14 @@ required-features = ["audit-core"]
 name = "heap"
 required-features = ["audit-core"]
 
-[[test]]
-name = "integration"
-required-features = ["audit"]
+[workspace]
+members = ["integration"]
 
-[lints.rust]
+[workspace.lints.rust]
 linker_messages = "allow"
 unsafe_code = "forbid"
 
-[lints.clippy]
+[workspace.lints.clippy]
 enum_glob_use = "deny"
 pedantic = { level = "warn", priority = -1 }
 nursery = { level = "warn", priority = -1 }
@@ -97,3 +92,6 @@ strip = true
 
 [profile.dev.package."*"]
 debug = "line-tables-only"
+
+[lints]
+workspace = true

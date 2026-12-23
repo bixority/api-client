@@ -13,6 +13,8 @@ lint() {
     # shellcheck disable=SC2086
     cargo clippy --all-targets $set -- -D warnings
   done
+  # On its own: with --workspace its features would be added to every set above.
+  cargo clippy -p api-client-integration --all-targets -- -D warnings
   RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features
 }
 
@@ -31,7 +33,7 @@ unit() {
 
 # Needs a container runtime.
 integration() {
-  cargo test --all-features --test integration
+  cargo test -p api-client-integration
 }
 
 for step in "$@"; do

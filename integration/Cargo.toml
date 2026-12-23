@@ -1,0 +1,25 @@
+# The end-to-end tests of the audit against real stores. A package of its own, so
+# that the unit tests of `api-client` build no `testcontainers` and no Azure backend.
+[package]
+name = "api-client-integration"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+license = "GPL-3.0-only"
+publish = false
+
+[dev-dependencies]
+api-client = { path = "..", features = ["audit"] }
+chrono = { version = "0.4", default-features = false, features = ["now"] }
+# `azure`: one test writes the audit log to `az://`, a backend that `audit` does not link.
+object-storage-client = { version = "0.5.4", registry = "bixority-codeberg", default-features = false, features = ["azure"] }
+reqwest = { version = "0.13", default-features = false }
+testcontainers = { version = "0.29", default-features = false, features = ["aws-lc-rs"] }
+tokio = { version = "1.55", features = ["macros", "rt-multi-thread", "net", "io-util", "time"] }
+
+[[test]]
+name = "integration"
+path = "main.rs"
+
+[lints]
+workspace = true
