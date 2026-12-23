@@ -175,26 +175,24 @@ impl BackgroundAuditor {
     }
 
     /// Queue a record, waiting for room in the queue when it is full.
-    fn enqueue(
-        &self,
-        path: &str,
+    fn enqueue<'a>(
+        &'a self,
+        path: &'a str,
         chunks: Vec<Bytes>,
-    ) -> BoxFuture<'static, Result<(), APIClientError>> {
-        // The handle keeps the writers alive until the record is queued.
-        let this = self.clone();
-        let path = path.to_owned();
+    ) -> BoxFuture<'a, Result<(), APIClientError>> {
         async move {
             let size: usize = chunks.iter().map(Bytes::len).sum();
-            let held = this
+            let held = self
                 .shared()
                 .room
                 .reserve(u64::try_from(size).unwrap_or(u64::MAX))
                 .await;
-            if let Ok(mut state) = this.shared().state.lock() {
+            if let Ok(mut state) = self.shared().state.lock() {
+                let path = path.to_owned();
                 state.queue.push_back(Record { path, chunks, held });
             }
-            this.start_writers();
-            this.shared().work.notify_one();
+            self.start_writers();
+            self.shared().work.notify_one();
             Ok(())
         }
         .boxed()
@@ -277,27 +275,27 @@ async fn writer(shared: Arc<Shared>) {
 }
 
 impl Auditor for BackgroundAuditor {
-    fn write_audit_data(
-        &self,
-        path: &str,
+    fn write_audit_data<'a>(
+        &'a self,
+        path: &'a str,
         data: &[u8],
-    ) -> BoxFuture<'static, Result<(), APIClientError>> {
+    ) -> BoxFuture<'a, Result<(), APIClientError>> {
         self.enqueue(path, vec![Bytes::copy_from_slice(data)])
     }
 
-    fn write_audit_owned(
-        &self,
-        path: &str,
+    fn write_audit_owned<'a>(
+        &'a self,
+        path: &'a str,
         data: Vec<u8>,
-    ) -> BoxFuture<'static, Result<(), APIClientError>> {
+    ) -> BoxFuture<'a, Result<(), APIClientError>> {
         self.enqueue(path, vec![Bytes::from(data)])
     }
 
-    fn write_audit_chunks(
-        &self,
-        path: &str,
+    fn write_audit_chunks<'a>(
+        &'a self,
+        path: &'a str,
         chunks: Vec<Bytes>,
-    ) -> BoxFuture<'static, Result<(), APIClientError>> {
+    ) -> BoxFuture<'a, Result<(), APIClientError>> {
         self.enqueue(path, chunks)
     }
 
@@ -307,7 +305,7 @@ impl Auditor for BackgroundAuditor {
 
     fn write_audit_stream<'a>(
         &'a self,
-        path: &str,
+        path: &'a str,
         body: BoxStream<'static, Result<Bytes, std::io::Error>>,
     ) -> BoxFuture<'a, Result<(), APIClientError>> {
         self.shared().inner.write_audit_stream(path, body)

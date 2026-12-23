@@ -131,9 +131,13 @@ async fn a_full_queue_makes_the_write_wait_and_nothing_is_dropped() {
         .expect("write");
     }
     // The third (120 in all) and one bigger than the whole queue wait.
-    let third = tokio::spawn(auditor.write_audit_owned("p2", vec![0u8; 40]));
+    let write = |path: &'static str, size: usize| {
+        let auditor = auditor.clone();
+        tokio::spawn(async move { auditor.write_audit_owned(path, vec![0u8; size]).await })
+    };
+    let third = write("p2", 40);
     tokio::time::sleep(Duration::from_millis(30)).await;
-    let huge = tokio::spawn(auditor.write_audit_owned("huge", vec![0u8; 101]));
+    let huge = write("huge", 101);
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert!(!third.is_finished(), "dropped or queued past the limit");
     assert!(!huge.is_finished());
@@ -293,16 +297,16 @@ fn the_background_auditor_says_what_the_store_behind_it_says_about_streaming() {
 }
 
 /// A store that panics on some paths.
-struct Panicky(Arc<Inner>);
+struct Panicky(InnerHandle);
 
 impl Auditor for Panicky {
-    fn write_audit_data(
-        &self,
-        path: &str,
+    fn write_audit_data<'a>(
+        &'a self,
+        path: &'a str,
         data: &[u8],
-    ) -> BoxFuture<'static, Result<(), APIClientError>> {
+    ) -> BoxFuture<'a, Result<(), APIClientError>> {
         assert!(!path.starts_with("bad"), "the store panics");
-        InnerHandle(self.0.clone()).write_audit_data(path, data)
+        self.0.write_audit_data(path, data)
     }
 }
 
@@ -313,7 +317,7 @@ impl Auditor for Panicky {
 async fn a_panicking_write_does_not_kill_the_writer() {
     let inner = Arc::new(Inner::default());
     let auditor = BackgroundAuditor::new(
-        Arc::new(Panicky(inner.clone())),
+        Arc::new(Panicky(InnerHandle(inner.clone()))),
         BackgroundOptions {
             writers: 2,
             queue_bytes: 100,

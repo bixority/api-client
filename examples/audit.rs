@@ -8,12 +8,11 @@ use std::sync::Arc;
 struct ConsoleAuditor;
 
 impl Auditor for ConsoleAuditor {
-    fn write_audit_data(
-        &self,
-        path: &str,
+    fn write_audit_data<'a>(
+        &'a self,
+        path: &'a str,
         data: &[u8],
-    ) -> BoxFuture<'static, Result<(), APIClientError>> {
-        let path = path.to_string();
+    ) -> BoxFuture<'a, Result<(), APIClientError>> {
         let data_len = data.len();
         let content = String::from_utf8_lossy(data).into_owned();
 

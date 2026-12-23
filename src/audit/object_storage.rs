@@ -28,39 +28,35 @@ impl ObjectStorageAuditor {
 }
 
 impl Auditor for ObjectStorageAuditor {
-    fn write_audit_data(
-        &self,
-        path: &str,
+    fn write_audit_data<'a>(
+        &'a self,
+        path: &'a str,
         data: &[u8],
-    ) -> BoxFuture<'static, Result<(), APIClientError>> {
+    ) -> BoxFuture<'a, Result<(), APIClientError>> {
         self.write_audit_owned(path, data.to_vec())
     }
 
-    fn write_audit_owned(
-        &self,
-        path: &str,
+    fn write_audit_owned<'a>(
+        &'a self,
+        path: &'a str,
         data: Vec<u8>,
-    ) -> BoxFuture<'static, Result<(), APIClientError>> {
-        let path = path.to_owned();
-        let client = self.client.clone();
-        async move { client.put(&path, data).await.map_err(failed) }.boxed()
+    ) -> BoxFuture<'a, Result<(), APIClientError>> {
+        async move { self.client.put(path, data).await.map_err(failed) }.boxed()
     }
 
-    fn write_audit_chunks(
-        &self,
-        path: &str,
+    fn write_audit_chunks<'a>(
+        &'a self,
+        path: &'a str,
         chunks: Vec<Bytes>,
-    ) -> BoxFuture<'static, Result<(), APIClientError>> {
-        let path = path.to_owned();
-        let client = self.client.clone();
+    ) -> BoxFuture<'a, Result<(), APIClientError>> {
         async move {
             let stored = if chunks.iter().map(Bytes::len).sum::<usize>() < JOIN_BELOW {
                 let record = chunks.concat();
                 drop(chunks);
-                client.put(&path, record).await
+                self.client.put(path, record).await
             } else {
                 let stream = futures::stream::iter(chunks.into_iter().map(Ok));
-                client.put_stream(&path, stream).await
+                self.client.put_stream(path, stream).await
             };
             stored.map_err(failed)
         }
@@ -77,16 +73,14 @@ impl Auditor for ObjectStorageAuditor {
 
     fn write_audit_stream<'a>(
         &'a self,
-        path: &str,
+        path: &'a str,
         body: BoxStream<'static, Result<Bytes, std::io::Error>>,
     ) -> BoxFuture<'a, Result<(), APIClientError>> {
-        let path = path.to_owned();
-        let client = self.client.clone();
         async move {
             // The upload is committed only when the input ends cleanly: an
             // `Err` item aborts it, and is the error returned.
             let input = body.map_err(object_storage_client::Error::from);
-            client.put_stream(&path, input).await.map_err(failed)
+            self.client.put_stream(path, input).await.map_err(failed)
         }
         .boxed()
     }

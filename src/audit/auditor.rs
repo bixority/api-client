@@ -12,22 +12,25 @@ use futures::{FutureExt, TryStreamExt};
 ///
 /// An error is logged as a warning by the audit layer; it never fails the
 /// request.
+///
+/// The futures may borrow the auditor and the path, so an implementation needs
+/// no copy of either; one that returns a `'static` future is accepted as well.
 pub trait Auditor: Send + Sync {
     /// Store `data` at `path`. The future does not borrow `data`, so it copies
     /// what it needs.
-    fn write_audit_data(
-        &self,
-        path: &str,
+    fn write_audit_data<'a>(
+        &'a self,
+        path: &'a str,
         data: &[u8],
-    ) -> BoxFuture<'static, Result<(), APIClientError>>;
+    ) -> BoxFuture<'a, Result<(), APIClientError>>;
 
     /// Like [`Self::write_audit_data`], but takes ownership of the data so an
     /// implementation can store it without copying. The default borrows it.
-    fn write_audit_owned(
-        &self,
-        path: &str,
+    fn write_audit_owned<'a>(
+        &'a self,
+        path: &'a str,
         data: Vec<u8>,
-    ) -> BoxFuture<'static, Result<(), APIClientError>> {
+    ) -> BoxFuture<'a, Result<(), APIClientError>> {
         self.write_audit_data(path, &data)
     }
 
@@ -39,19 +42,15 @@ pub trait Auditor: Send + Sync {
     /// [`Self::write_audit_data`], and joins several into one `Vec` for
     /// [`Self::write_audit_owned`]; an implementation that can stream should
     /// override it.
-    fn write_audit_chunks(
-        &self,
-        path: &str,
+    fn write_audit_chunks<'a>(
+        &'a self,
+        path: &'a str,
         chunks: Vec<Bytes>,
-    ) -> BoxFuture<'static, Result<(), APIClientError>> {
+    ) -> BoxFuture<'a, Result<(), APIClientError>> {
         if let [piece] = chunks.as_slice() {
             return self.write_audit_data(path, piece);
         }
-        let total = chunks.iter().map(Bytes::len).sum();
-        let mut data = Vec::with_capacity(total);
-        for c in &chunks {
-            data.extend_from_slice(c);
-        }
+        let data = chunks.concat();
         drop(chunks);
         self.write_audit_owned(path, data)
     }
@@ -84,14 +83,13 @@ pub trait Auditor: Send + Sync {
     /// [`Self::streams_bodies`], to stream.
     fn write_audit_stream<'a>(
         &'a self,
-        path: &str,
+        path: &'a str,
         body: BoxStream<'static, Result<Bytes, std::io::Error>>,
     ) -> BoxFuture<'a, Result<(), APIClientError>> {
-        let path = path.to_owned();
         async move {
             // Stops at the first piece that fails: nothing is stored then.
             let chunks = body.err_into::<APIClientError>().try_collect().await?;
-            self.write_audit_chunks(&path, chunks).await
+            self.write_audit_chunks(path, chunks).await
         }
         .boxed()
     }
