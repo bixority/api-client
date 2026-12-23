@@ -2,8 +2,8 @@
 //! proxy from the environment, and the header and query accessors. Every
 //! server here listens on 127.0.0.1.
 
-use crate::unit_tests::support::{Reply, ok, response, serve};
-use crate::{APIClient, APIClientError, RedirectPolicy};
+use crate::unit_tests::support::{Reply, is_child, ok, response, run_child, serve};
+use crate::{APIClient, APIClientError, RedirectPolicy, RetryPolicy};
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -101,6 +101,10 @@ async fn cookie_store_is_on_by_default() -> TestResult {
     client.get("/").send().await?.text().await?;
     client.get("/").send().await?.text().await?;
     assert!(server.request(1).contains("cookie: sid=abc"));
+
+    client.clear_cookies();
+    client.get("/").send().await?.text().await?;
+    assert!(!server.request(2).contains("cookie:"));
     Ok(())
 }
 
@@ -164,11 +168,23 @@ async fn danger_accept_invalid_certs_accepts_a_self_signed_server() -> TestResul
     Ok(())
 }
 
-#[test]
-fn use_env_proxy_false_builds() -> TestResult {
-    APIClient::new("http://127.0.0.1:1")
-        .use_env_proxy(false)
-        .build()?;
+#[tokio::test]
+async fn use_env_proxy_decides_whether_the_proxy_variables_are_read() -> TestResult {
+    if is_child() {
+        // Nothing listens on port 1: only the proxy can answer.
+        let client = |on| {
+            APIClient::new("http://127.0.0.1:1")
+                .use_env_proxy(on)
+                .retry(RetryPolicy::none())
+                .build()
+        };
+        assert_eq!(client(true)?.get("/").send().await?.text().await?, "proxy");
+        assert!(client(false)?.get("/").send().await.is_err());
+        return Ok(());
+    }
+    let proxy = serve(|_, _| ok("proxy")).await;
+    run_child("use_env_proxy_decides", "http_proxy", &proxy.url).await?;
+    assert_eq!(proxy.hits(), 1);
     Ok(())
 }
 

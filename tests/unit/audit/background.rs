@@ -210,6 +210,7 @@ async fn a_write_past_the_timeout_is_counted() {
             ..BackgroundOptions::default()
         },
     );
+    assert_eq!(auditor.timed_out(), 0);
     auditor.write_audit_data("slow", b"x").await.expect("write");
     tokio::time::timeout(Duration::from_secs(3), auditor.flush())
         .await

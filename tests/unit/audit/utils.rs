@@ -293,14 +293,27 @@ fn curl_chunks_of_binary_bodies_match_the_lossy_reference() {
     }
 }
 
+/// A long valid span that starts behind other bytes of its part is still the
+/// caller's memory, at the right place.
+#[test]
+fn curl_chunks_of_a_binary_body_share_its_long_spans() {
+    let mut body = b"\xffab'".to_vec();
+    body.extend((0..100_000u32).map(|i| b'a' + (i % 23) as u8));
+    let bytes = Bytes::from(body.clone());
+    let chunks = post_chunks(&bytes);
+    assert!(joined(&chunks) == lossy_reference(&body).as_bytes());
+    assert!(chunks.iter().any(|c| c.as_ptr() == bytes[4..].as_ptr()));
+}
+
 #[test]
 fn curl_chunks_of_a_binary_body_are_windows() {
-    let mut body = vec![0xffu8];
+    // The escapes do not end at a window's edge by themselves.
+    let mut body = vec![b'x', 0xffu8];
     body.extend(std::iter::repeat_n(b'\'', 200_000));
     let bytes = Bytes::from(body);
     let chunks = post_chunks(&bytes);
     // Quoted body 800 KB: far more than the head and a few pieces, none above a window.
-    assert!(chunks.len() > 10, "{}", chunks.len());
+    assert!((11..=15).contains(&chunks.len()), "{}", chunks.len());
     assert!(chunks.iter().skip(1).all(|c| c.len() <= 64 * 1024));
 }
 

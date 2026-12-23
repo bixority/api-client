@@ -2,6 +2,7 @@ use crate::retry::{jittered, parse_retry_after};
 use crate::unit_tests::support::{Reply, TestResult, ok, response, serve};
 use crate::{APIClient, APIClientError, RetryPolicy};
 use std::time::{Duration, Instant};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 fn unavailable() -> Reply {
     Reply::raw(response("503 Service Unavailable", &[], ""))
@@ -41,10 +42,11 @@ fn jitter_stays_within_half_to_full_delay() {
         jitter: true,
         ..RetryPolicy::default()
     };
-    for _ in 0..50 {
-        let d = p.delay(2, None);
-        assert!(d >= Duration::from_millis(100) && d <= Duration::from_millis(200));
+    let delays: Vec<Duration> = (0..50).map(|_| p.delay(2, None)).collect();
+    for d in &delays {
+        assert!(*d >= Duration::from_millis(100) && *d <= Duration::from_millis(200));
     }
+    assert!(delays.iter().any(|d| *d != delays[0]), "not random");
 }
 
 #[test]
@@ -92,6 +94,23 @@ async fn get_recovers_when_a_retry_succeeds() -> TestResult {
     let response = client.get("/").send().await?;
     assert_eq!(response.text().await?, "fine");
     assert_eq!(server.hits(), 2);
+    Ok(())
+}
+
+/// The server hangs up on the first connection without an answer.
+#[tokio::test]
+async fn a_broken_connection_is_retried() -> TestResult {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}", listener.local_addr()?);
+    let server = tokio::spawn(async move {
+        drop(listener.accept().await?);
+        let (mut second, _) = listener.accept().await?;
+        let _ = second.read(&mut [0; 1024]).await?;
+        second.write_all(&response("200 OK", &[], "done")).await
+    });
+    let client = APIClient::new(url).build()?;
+    assert_eq!(client.get("/").send().await?.text().await?, "done");
+    server.await??;
     Ok(())
 }
 

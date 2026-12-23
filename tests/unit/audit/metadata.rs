@@ -1,4 +1,5 @@
-use crate::types::{AuditMetadata, Method};
+use crate::types::{AuditConfig, AuditMetadata, Method};
+use crate::unit_tests::support::{TestResult, is_child, run_child};
 
 /// `(audit name, uri, root path, method, kind, the object path)`, with the date,
 /// the timestamp and the request id fixed.
@@ -114,4 +115,13 @@ fn test_audit_metadata() {
             meta.date_path, meta.timestamp, meta.request_id
         )
     );
+}
+
+#[tokio::test]
+async fn the_root_path_comes_from_the_environment() -> TestResult {
+    if !is_child() {
+        return run_child("the_root_path_comes", "API_CLIENT_AUDIT_PATH", "s3://b/a").await;
+    }
+    assert_eq!(AuditConfig::new("t").path.as_deref(), Some("s3://b/a"));
+    Ok(())
 }

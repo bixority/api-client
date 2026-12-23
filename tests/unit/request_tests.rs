@@ -196,7 +196,7 @@ async fn no_timeout_waits_past_the_client_default() -> TestResult {
         .build()?;
 
     let err = client.get("/").send().await;
-    assert!(matches!(&err, Err(APIClientError::Request(e)) if e.is_timeout()));
+    assert!(matches!(&err, Err(e @ APIClientError::Request(_)) if e.is_timeout()));
 
     let response = client.get("/").no_timeout().send().await?;
     assert_eq!(response.text().await?, "late");
@@ -367,7 +367,7 @@ async fn response_headers_can_be_borrowed() -> TestResult {
 #[tokio::test]
 async fn bounded_body_checks_declared_and_streamed_lengths() -> TestResult {
     let server = serve(|n, _| {
-        if n == 0 {
+        if n == 0 || n == 3 {
             ok("12345")
         } else if n == 1 {
             ok("123456")
@@ -396,6 +396,11 @@ async fn bounded_body_checks_declared_and_streamed_lengths() -> TestResult {
             error,
             APIClientError::ResponseTooLarge { limit: 5 }
         ));
+    }
+    // Well within the limit, with a declared length and without.
+    for want in ["12345", "123456"] {
+        let response = client.get("/").send().await?;
+        assert_eq!(response.bytes_limited(100).await?, want);
     }
     Ok(())
 }

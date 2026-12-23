@@ -134,3 +134,23 @@ pub async fn serve(handler: impl Fn(usize, &str) -> Reply + Send + Sync + 'stati
         requests,
     }
 }
+
+const CHILD: &str = "API_CLIENT_TEST_CHILD";
+
+/// Whether this process was started by [`run_child`].
+pub fn is_child() -> bool {
+    std::env::var_os(CHILD).is_some()
+}
+
+/// Runs the test `name` again in a process of its own that has the variable
+/// `key`, so that the variable changes nothing for the other tests.
+pub async fn run_child(name: &'static str, key: &str, value: &str) -> TestResult {
+    let mut child = std::process::Command::new(std::env::current_exe()?);
+    child.args([name, "--test-threads=1"]);
+    child.env_remove("no_proxy").env_remove("NO_PROXY");
+    child.env(CHILD, "1").env(key, value);
+    let out = tokio::task::spawn_blocking(move || child.output()).await??;
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success() && text.contains("1 passed"), "{text}");
+    Ok(())
+}

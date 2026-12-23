@@ -50,6 +50,8 @@ fn a_piece_larger_than_the_whole_budget_is_granted_only_when_nothing_is_held() {
 fn nothing_is_never_refused() {
     let budget = Budget::new(10);
     let _big = budget.try_reserve(500).expect("empty budget");
+    let mut waiter = Box::pin(budget.reserve(1));
+    assert!((&mut waiter).now_or_never().is_none());
     assert!(budget.try_reserve(0).is_some());
 }
 
@@ -282,6 +284,23 @@ async fn a_waiter_that_leaves_the_line_lets_the_one_behind_it_have_the_room() {
     assert_eq!(budget.used(), 0);
 }
 
+/// With nobody waiting, a reservation that fits takes the path without a lock.
+fn assert_nobody_waits(budget: &Arc<Budget>) {
+    assert!(budget.try_reserve_at(1, true).is_some());
+    assert!(budget.try_reserve_at(1, false).is_some());
+}
+
+#[tokio::test]
+async fn a_waiter_that_leaves_the_line_is_no_longer_counted() {
+    for ahead in [false, true] {
+        let budget = Budget::new(100);
+        let held = budget.try_reserve(100).expect("fits");
+        assert!(budget.reserve_at(50, ahead).now_or_never().is_none());
+        drop(held);
+        assert_nobody_waits(&budget);
+    }
+}
+
 /// A reservation that goes ahead is served before the ordinary line, so a
 /// holder that needs room to finish is not kept behind one that needs it to
 /// finish first.
@@ -337,6 +356,7 @@ async fn reservations_ahead_wait_in_turn_and_before_the_ordinary_line() {
     }
     assert_eq!(*order.lock().expect("lock"), ["ahead1", "ahead2", "plain"]);
     assert_eq!(budget.used(), 0);
+    assert_nobody_waits(&budget);
 }
 
 /// A reservation grown past the budget waits for nobody, and the others wait

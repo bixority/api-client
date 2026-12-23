@@ -250,3 +250,26 @@ async fn a_streamed_body_dropped_halfway_closes_its_channel_without_an_end() {
     assert!(matches!(rx.recv().await, Some(Piece::Data { .. })));
     assert!(rx.recv().await.is_none());
 }
+
+/// A body that holds nothing yet waits in the line like anyone else; only one
+/// that holds a prefix goes ahead of it.
+#[tokio::test]
+async fn the_first_chunk_does_not_pass_a_reservation_that_waits() {
+    let client = Budget::new(100);
+    let held = client.try_reserve(100).expect("fits");
+    let mut first = Box::pin(client.reserve(60));
+    assert!((&mut first).now_or_never().is_none());
+    let plan = Plan {
+        collect: 100,
+        streams: false,
+    };
+    let mut tee = tee(body([60]), client.clone(), Budget::new(100), plan);
+    assert!(tee.caller.next().now_or_never().is_none());
+
+    drop(held);
+    let first = first.now_or_never().expect("the chunk went first");
+    assert!(tee.caller.next().now_or_never().is_none());
+    drop(first);
+    let chunk = tee.caller.next().now_or_never().expect("room");
+    assert_eq!(chunk.expect("chunk").expect("ok").len(), 60);
+}

@@ -112,6 +112,25 @@ async fn a_known_length_over_limit_body_does_not_wait_in_a_small_budget() {
     over_limit_in_a_small_budget(false).await;
 }
 
+/// The promises of bodies being collected are as large as the budget, so one
+/// that is read slowly does not keep the next from starting.
+#[tokio::test]
+async fn a_body_read_halfway_does_not_keep_the_next_one_from_starting() {
+    let url = raw_server(|s| send_pieces(s, 2, 100, Duration::ZERO, true)).await;
+    let rec = Arc::new(Recorder::default());
+    let client = client(&url, &rec).audit_body_limit(1000).built();
+    let mut halfway = audited_get(&client, "/1")
+        .await
+        .bytes_stream()
+        .expect("stream");
+    assert!(halfway.next().await.is_some());
+
+    let next = tokio::time::timeout(Duration::from_secs(5), call(&client, AuditConfig::new("t")));
+    assert_eq!(next.await.expect("the second body waited").0, 200);
+    drop(halfway);
+    settle(&client).await;
+}
+
 /// The deadlock guard. A body of unknown length reserves the room it may
 /// need whole before its first chunk reaches the caller; reserved chunk by
 /// chunk instead, bodies half read would hold the budget while their
@@ -311,6 +330,7 @@ async fn a_full_budget_makes_a_streamed_body_wait_for_the_store_and_nothing_is_l
     );
     // It is held for room, not for the network: only what fits was read.
     let held = client.audit_pending_bytes();
+    assert!(held > 0, "the pending bytes are not reported");
     assert!(held <= 128 * 1024 + 64 * 1024, "held {held} bytes");
 
     gate.notify_one();

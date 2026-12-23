@@ -19,21 +19,6 @@ async fn test_object_storage_auditor_write() {
 }
 
 #[test]
-fn test_object_storage_auditor_usage_pattern() -> Result<(), crate::APIClientError> {
-    let sl_portal_base_url = "https://example.com";
-
-    let osc = object_storage_client::ObjectStorageClient::new();
-    let auditor = ObjectStorageAuditor::new(osc);
-    let _api_client = APIClient::new(sl_portal_base_url)
-        .with_auditor(Arc::new(auditor))
-        .max_concurrent(Some(8))
-        .timeout_secs(10)
-        .build()?;
-
-    Ok(())
-}
-
-#[test]
 fn only_a_backend_that_streams_is_said_to_stream_bodies() {
     let auditor = ObjectStorageAuditor::new(object_storage_client::ObjectStorageClient::new());
     assert!(auditor.streams_bodies("s3://bucket/key.txt"));

@@ -166,6 +166,99 @@ async fn a_failed_call_still_gets_its_request_record() {
 }
 
 #[tokio::test]
+async fn a_call_audited_without_a_name_stores_nothing() {
+    let server = serve(|_, _| ok("hello")).await;
+    let rec = Arc::new(Recorder::default());
+    let client = client(&server.url, &rec).built();
+    let call = client.get("/").audit(AuditConfig::default()).send();
+    let body = call.await.expect("send").bytes().await.expect("bytes");
+    assert_eq!(body, "hello");
+    settle(&client).await;
+    assert_eq!(rec.count(), 0);
+}
+
+/// The record of a response without a body does not wait for the caller to
+/// read or drop it.
+#[tokio::test]
+async fn a_response_without_a_body_is_stored_while_it_is_held() {
+    for (method, reply) in [
+        (Method::Head, "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n"),
+        (Method::Get, "HTTP/1.1 204 No Content\r\n\r\n"),
+        (Method::Get, "HTTP/1.1 304 Not Modified\r\n\r\n"),
+        (Method::Get, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"),
+    ] {
+        let server = serve(move |_, _| Reply::raw(reply)).await;
+        let rec = Arc::new(Recorder::default());
+        let client = client(&server.url, &rec).built();
+        let call = client.req(method, "/").audit(AuditConfig::new("t")).send();
+        let held = call.await.expect("send");
+        settle(&client).await;
+        assert_eq!(rec.text("_response.txt"), "", "{method:?} {reply}");
+        drop(held);
+    }
+}
+
+type Records = Vec<(String, Vec<u8>)>;
+
+/// An auditor that implements only the required method.
+#[derive(Clone, Default)]
+struct Minimal(Arc<Mutex<Records>>);
+
+impl Auditor for Minimal {
+    fn write_audit_data(
+        &self,
+        path: &str,
+        data: &[u8],
+    ) -> BoxFuture<'static, Result<(), APIClientError>> {
+        let record = (path.to_owned(), data.to_vec());
+        self.0.lock().expect("lock").push(record);
+        futures::future::ready(Ok(())).boxed()
+    }
+}
+
+#[tokio::test]
+async fn an_auditor_does_not_stream_by_default() {
+    let server = serve(|_, _| ok("hello")).await;
+    let auditor = Minimal::default();
+    let client = crate::APIClient::new(&server.url)
+        .with_auditor(Arc::new(auditor.clone()))
+        .audit_body_limit(3)
+        .built();
+    let resp = audited_get(&client, "/").await;
+    assert_eq!(resp.bytes().await.expect("bytes"), "hello");
+    settle(&client).await;
+    let paths: Vec<String> = auditor
+        .0
+        .lock()
+        .expect("lock")
+        .iter()
+        .map(|r| r.0.clone())
+        .collect();
+    assert_eq!(paths.len(), 2, "{paths:?}");
+    assert!(paths.iter().any(|p| p.ends_with("_response_partial.txt")));
+}
+
+/// The default `write_audit_stream` collects the pieces, and stores nothing for
+/// a body that did not end normally.
+#[tokio::test]
+async fn the_default_stream_write_stores_the_whole_body_or_nothing() {
+    use bytes::Bytes;
+
+    let pieces = [Ok(Bytes::from("ab")), Ok(Bytes::from("cd"))];
+    let broken = Err(std::io::Error::other("cut off"));
+    let auditor = Minimal::default();
+    let whole = futures::stream::iter(pieces).boxed();
+    auditor.write_audit_stream("p", whole).await.expect("write");
+    assert_eq!(
+        *auditor.0.lock().expect("lock"),
+        [("p".to_owned(), b"abcd".to_vec())]
+    );
+    let cut = futures::stream::iter([Ok(Bytes::from("ab")), broken]).boxed();
+    assert!(auditor.write_audit_stream("q", cut).await.is_err());
+    assert_eq!(auditor.0.lock().expect("lock").len(), 1);
+}
+
+#[tokio::test]
 async fn a_single_piece_is_written_through_write_audit_data() {
     use bytes::Bytes;
 
