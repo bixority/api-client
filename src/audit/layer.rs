@@ -12,7 +12,6 @@ use crate::cookies::CookieJar;
 use crate::transport::{AuditTimings, BodyAudit, Sent, Transport};
 use crate::types::{APIClientError, HttpRequest, Method};
 use futures::FutureExt;
-use futures::future::Either;
 use reqwest::ResponseBuilderExt;
 use reqwest::header::COOKIE;
 use std::sync::Arc;
@@ -84,27 +83,8 @@ impl AuditLayer {
     }
 
     /// Send `req` through `transport`, auditing it: the request is recorded
-    /// first, and the response body is handed to a task of its own. A request
-    /// whose audit nobody reads goes straight through, without the audit state
-    /// machine. That one is boxed: it is large, and a call that is not audited
-    /// must not carry it.
-    pub(crate) fn send<'a>(
-        &'a self,
-        transport: &'a Transport,
-        req: HttpRequest,
-        audit: Arc<RequestAudit>,
-    ) -> impl Future<Output = Result<Sent, APIClientError>> + Send + 'a {
-        if !audit.is_read() {
-            return Either::Left(
-                transport
-                    .send_http(req)
-                    .map(|r| r.map(|resp| Sent { resp, audit: None })),
-            );
-        }
-        Either::Right(Box::pin(self.audited(transport, req, audit)))
-    }
-
-    async fn audited(
+    /// first, and the response body is handed to a task of its own.
+    pub(crate) async fn send(
         &self,
         transport: &Transport,
         req: HttpRequest,

@@ -74,14 +74,10 @@ impl APIClient {
         let retryable_method = policy.method_retryable(method);
 
         // Whether the body of a response that is retried is read to its end
-        // first, so that the audit sees it whole. Only when the audit layer
-        // collects it (it is stored, or logged at DEBUG): otherwise nothing
-        // would read it, and the retry would wait for nothing.
+        // first, so that the audit sees it whole: otherwise nothing would read
+        // it, and the retry would wait for nothing.
         #[cfg(feature = "audit-core")]
-        let drain = req
-            .audit
-            .as_ref()
-            .is_some_and(|audit| audit.audit_response_body && audit.is_read());
+        let drain = req.audit.as_ref().is_some_and(|a| a.audit_response_body);
 
         let mut attempt = 0;
         loop {

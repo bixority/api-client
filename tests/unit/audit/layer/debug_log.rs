@@ -14,8 +14,9 @@ mod capture {
     /// their subscribers (and rebuild the callsite interests) at once.
     pub static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+    /// The events, and what the target of a captured one starts with.
     #[derive(Clone, Default)]
-    pub struct Events(pub Arc<Mutex<Vec<String>>>);
+    pub struct Events(pub Arc<Mutex<Vec<String>>>, &'static str);
 
     /// Keeps a second subscriber registered for the whole test run. With
     /// only one registered, `tracing` works out the interest of a callsite
@@ -28,9 +29,14 @@ mod capture {
 
     /// Start capturing on this thread, until the guards are dropped.
     pub async fn start() -> (Events, impl Sized) {
+        start_for("").await
+    }
+
+    /// [`start`], with DEBUG on for one part of the crate only.
+    pub async fn start_for(target: &'static str) -> (Events, impl Sized) {
         keep_two_registered();
         let one = ONE_AT_A_TIME.lock().await;
-        let events = Events::default();
+        let events = Events(Arc::default(), target);
         let guard = tracing::subscriber::set_default(events.clone());
         (events, (one, guard))
     }
@@ -44,8 +50,8 @@ mod capture {
     }
 
     impl Subscriber for Events {
-        fn enabled(&self, _: &Metadata<'_>) -> bool {
-            true
+        fn enabled(&self, of: &Metadata<'_>) -> bool {
+            of.target().starts_with(self.1)
         }
         fn new_span(&self, _: &Attributes<'_>) -> Id {
             Id::from_u64(1)
@@ -207,4 +213,22 @@ async fn a_write_the_object_store_refuses_is_reported_as_failed() {
     let log = events.0.lock().expect("lock").join("\n");
     assert!(!log.contains("outcome=\"stored\""), "{log}");
     assert_eq!(log.matches("outcome=\"failed\"").count(), 2, "{log}");
+}
+
+/// The body of a response that is retried is logged whole, also when DEBUG is
+/// on for the audit alone.
+#[tokio::test]
+async fn a_retried_body_is_logged_whole_when_only_the_audit_is_logged() {
+    let (events, _guards) = capture::start_for("api_client::audit").await;
+    let server = serve(|n, _| match n {
+        0 => Reply::raw(response("503 Service Unavailable", &[], "come back later")),
+        _ => ok("hello"),
+    })
+    .await;
+    let client = APIClient::new(&server.url).built();
+    call(&client, AuditConfig::new("t")).await;
+    settle(&client).await;
+    let log = events.0.lock().expect("lock").join("\n");
+    assert!(log.contains("come back later"), "{log}");
+    assert!(!log.contains("body incomplete"), "{log}");
 }

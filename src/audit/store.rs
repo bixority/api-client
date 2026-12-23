@@ -41,19 +41,24 @@ pub struct Store {
 }
 
 impl RequestAudit {
-    /// A request is stored when it is named and the client has an auditor.
+    /// A request is stored when it is named and the client has an auditor. One
+    /// that is not is only logged, at DEBUG: `None` when nobody reads that, and
+    /// the request is then sent as if it was not audited.
     pub(crate) fn new(
         config: AuditConfig,
         uri: &str,
         method: Method,
         layer: &Arc<AuditLayer>,
-    ) -> Self {
+    ) -> Option<Self> {
         let AuditConfig {
             name,
             path,
             audit_response_body,
         } = config;
         let stored = name.as_deref().zip(layer.auditor.as_ref());
+        if stored.is_none() && !tracing::event_enabled!(tracing::Level::DEBUG) {
+            return None;
+        }
         let stored = stored.map(|(name, auditor)| {
             Arc::new(Store {
                 layer: layer.clone(),
@@ -63,16 +68,11 @@ impl RequestAudit {
                 order: AttemptOrder::default(),
             })
         });
-        Self {
+        Some(Self {
             name,
             audit_response_body,
             stored,
-        }
-    }
-
-    /// Whether anyone reads the audit: it is stored, or logged at DEBUG.
-    pub(crate) fn is_read(&self) -> bool {
-        self.stored.is_some() || tracing::event_enabled!(tracing::Level::DEBUG)
+        })
     }
 
     /// The prefix of the log lines of the request.

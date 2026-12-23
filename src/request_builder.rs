@@ -208,13 +208,9 @@ impl<'a> RequestBuilder<'a> {
             },
             hold_permit: self.hold_permit.unwrap_or(inner.hold_permit_default),
             #[cfg(feature = "audit-core")]
-            audit: self.audit.map(|config| {
-                std::sync::Arc::new(RequestAudit::new(
-                    config,
-                    &self.uri,
-                    self.method,
-                    &inner.transport.audit,
-                ))
+            audit: self.audit.and_then(|config| {
+                let layer = &inner.transport.audit;
+                RequestAudit::new(config, &self.uri, self.method, layer).map(std::sync::Arc::new)
             }),
         };
         self.client.execute(req).await

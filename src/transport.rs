@@ -33,7 +33,8 @@ impl Transport {
         Self { http }
     }
 
-    /// Send `req`, audited when it carries an `AuditConfig`.
+    /// Send `req`, audited when it carries audit data. The audited call is
+    /// boxed: it is large, and one that is not audited must not carry it.
     pub(crate) fn send(
         &self,
         #[cfg_attr(not(feature = "audit-core"), allow(unused_mut))] mut req: HttpRequest,
@@ -41,7 +42,7 @@ impl Transport {
         use futures::FutureExt;
         #[cfg(feature = "audit-core")]
         if let Some(audit) = req.audit.take() {
-            return futures::future::Either::Left(self.audit.send(self, req, audit));
+            return futures::future::Either::Left(Box::pin(self.audit.send(self, req, audit)));
         }
         let f = self
             .send_http(req)

@@ -50,12 +50,13 @@ async fn an_audited_response_keeps_its_url_and_head() {
         body: None,
         timeout: None,
         hold_permit: false,
-        audit: Some(Arc::new(RequestAudit::new(
+        audit: RequestAudit::new(
             AuditConfig::new("t"),
             "/where",
             Method::Get,
             &client.inner.transport.audit,
-        ))),
+        )
+        .map(Arc::new),
     };
 
     let sent = client.inner.transport.send(req).await.expect("send");
