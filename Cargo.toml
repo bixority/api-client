@@ -9,7 +9,7 @@ license = "GPL-3.0-only"
 name = "api-client"
 readme = "README.md"
 repository = "https://github.com/bixority/api-client"
-version = "0.5.2"
+version = "0.6.0"
 
 [dependencies]
 bytes = "1.12"
