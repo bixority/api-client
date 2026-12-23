@@ -1,6 +1,7 @@
 use crate::types::Method;
-use chrono::Utc;
+use chrono::{Datelike, Timelike, Utc};
 use percent_encoding::percent_decode_str;
+use std::fmt::{Display, Write as _};
 use std::sync::OnceLock;
 use uuid::Uuid;
 
@@ -130,12 +131,8 @@ pub struct AuditMetadata {
 }
 
 impl AuditMetadata {
-    /// `uri` is what the request was given. Only its path is kept: an object
-    /// URL cannot hold a query or a fragment, and `RequestBuilder::query` adds
-    /// none to the key either.
     #[must_use]
     pub fn new(audit_name: impl Into<String>, uri: &str) -> Self {
-        let path = uri.split(['?', '#']).next().unwrap_or_default();
         let now = Utc::now();
         let mut buf = Uuid::encode_buffer();
         let hex = Uuid::new_v4().simple().encode_lower(&mut buf);
@@ -146,7 +143,7 @@ impl AuditMetadata {
             date_path: now.format("%Y/%m/%d").to_string(),
             timestamp: now.format("%y%m%d_%H%M%S").to_string(),
             request_id,
-            uri_path: path.trim_matches('/').to_owned(),
+            uri_path: uri.trim_matches('/').to_owned(),
             audit_name: audit_name.into(),
         }
     }
@@ -159,35 +156,68 @@ impl AuditMetadata {
 
     #[must_use]
     pub fn path(&self, method: Method, suffix: &str) -> String {
-        use std::fmt::Write as _;
-
-        let root = self
-            .root_path
-            .as_deref()
-            .map(|r| r.trim_matches('/'))
-            .filter(|r| !r.is_empty());
-        let cap = root.map_or(0, |r| r.len() + 1)
-            + self.date_path.len()
-            + self.audit_name.len()
-            + self.uri_path.len()
-            + self.timestamp.len()
-            + self.request_id.len()
-            + suffix.len()
-            + 32;
-        let mut out = String::with_capacity(cap);
-        if let Some(root) = root {
-            out.push_str(root);
-            out.push('/');
-        }
-        out.push_str(&self.date_path);
-        out.push('/');
-        push_segments(&mut out, &self.audit_name);
-        push_segments(&mut out, &self.uri_path);
-        let _ = write!(
-            out,
-            "{method}_{}_{}_{suffix}.txt",
-            self.timestamp, self.request_id
+        let mut out = key_stem(
+            self.root_path.as_deref(),
+            &self.date_path,
+            &self.audit_name,
+            &self.uri_path,
+            method,
+            &self.timestamp,
+            &self.request_id,
         );
+        out.push_str(suffix);
+        out.push_str(".txt");
         out
     }
+}
+
+/// What the keys of the records of a new request start with; only what kind of
+/// record it is follows. Written in one go: it is what [`AuditMetadata::path`]
+/// makes of its parts, without them.
+pub fn new_key_stem(root: Option<&str>, name: &str, uri: &str, method: Method) -> String {
+    let now = Utc::now();
+    let (year, month, day) = (now.year(), now.month(), now.day());
+    let mut buf = Uuid::encode_buffer();
+    let hex = Uuid::new_v4().simple().encode_lower(&mut buf);
+    key_stem(
+        root,
+        format_args!("{year:04}/{month:02}/{day:02}"),
+        name,
+        uri,
+        method,
+        format_args!(
+            "{:02}{month:02}{day:02}_{:02}{:02}{:02}",
+            year % 100,
+            now.hour(),
+            now.minute(),
+            now.second()
+        ),
+        &hex[hex.len() - REQUEST_ID_LEN..],
+    )
+}
+
+/// `[{root}/]{date}/{name}/{uri}/{METHOD}_{timestamp}_{id}_`. Only the path of
+/// `uri` is kept: an object URL cannot hold a query or a fragment, and
+/// `RequestBuilder::query` adds none to the key either.
+fn key_stem(
+    root: Option<&str>,
+    date: impl Display,
+    name: &str,
+    uri: &str,
+    method: Method,
+    timestamp: impl Display,
+    id: &str,
+) -> String {
+    let root = root.map(|r| r.trim_matches('/')).filter(|r| !r.is_empty());
+    let cap = root.map_or(0, str::len) + name.len() + uri.len() + id.len() + 64;
+    let mut out = String::with_capacity(cap);
+    if let Some(root) = root {
+        out.push_str(root);
+        out.push('/');
+    }
+    let _ = write!(out, "{date}/");
+    push_segments(&mut out, name);
+    push_segments(&mut out, uri.split(['?', '#']).next().unwrap_or_default());
+    let _ = write!(out, "{method}_{timestamp}_{id}_");
+    out
 }

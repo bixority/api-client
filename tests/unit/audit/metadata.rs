@@ -102,7 +102,7 @@ fn the_request_id_is_twelve_lowercase_hex_digits() {
 fn test_audit_metadata() {
     let meta = AuditMetadata::new("test-audit", "/some/path?query=1");
     assert_eq!(meta.audit_name, "test-audit");
-    assert_eq!(meta.uri_path, "some/path");
+    assert_eq!(meta.uri_path, "some/path?query=1");
     assert_ne!(meta.date_path, "");
     assert_ne!(meta.timestamp, "");
     assert_ne!(meta.request_id, "");

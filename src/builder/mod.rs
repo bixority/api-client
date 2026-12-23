@@ -34,8 +34,8 @@ impl RedirectPolicy {
 
 /// A semaphore of `n` permits, brought into the range that works: with 0 every
 /// call would wait forever, and above `MAX_PERMITS` tokio panics.
-fn limiter(n: usize) -> Arc<Semaphore> {
-    Arc::new(Semaphore::new(n.clamp(1, Semaphore::MAX_PERMITS)))
+fn limiter(n: usize) -> Semaphore {
+    Semaphore::new(n.clamp(1, Semaphore::MAX_PERMITS))
 }
 
 /// Builder for [`APIClient`].
@@ -315,20 +315,20 @@ impl APIClientBuilder {
         #[cfg(feature = "audit-core")]
         let transport = Transport::new(
             client,
-            AuditLayer::new(
+            Arc::new(AuditLayer::new(
                 cookies.clone(),
-                self.audit.auditor.clone(),
+                self.audit.auditor,
                 audit_writes,
                 self.audit.body_limit,
                 self.audit.pending_bytes,
-            ),
+            )),
         );
         #[cfg(not(feature = "audit-core"))]
         let transport = Transport::new(client);
 
         let inner = Arc::new(ClientInner {
             transport,
-            semaphore: self.max_concurrent.map(limiter),
+            semaphore: self.max_concurrent.map(|n| Arc::new(limiter(n))),
             cookies,
             cookie_store: self.cookie_store,
             default_timeout: Some(Duration::from_secs(self.timeout_secs)),

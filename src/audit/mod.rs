@@ -27,4 +27,4 @@ pub(crate) use layer::AuditLayer;
 pub(crate) use msg::{Outcome, Piece};
 #[cfg(feature = "audit")]
 pub use object_storage::ObjectStorageAuditor;
-pub(crate) use order::RequestAudit;
+pub(crate) use store::RequestAudit;

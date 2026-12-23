@@ -5,7 +5,7 @@ use reqwest::header::HeaderMap;
 use std::time::Duration;
 
 /// Internal request representation handed to the transport.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct HttpRequest {
     pub(crate) method: Method,
     pub(crate) url: url::Url,

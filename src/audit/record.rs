@@ -1,6 +1,5 @@
 //! How a response is rendered into audit records and the log.
 
-use super::order::RequestAudit;
 use super::utils::{REDACTED, is_credential, pretty_body};
 use reqwest::header::{HeaderMap, SET_COOKIE};
 use std::fmt;
@@ -62,11 +61,11 @@ pub fn head_block(
 /// The prefix of the log lines of one call: `[audit]`, or `[audit:name]`. It
 /// only formats when a log line is written.
 #[derive(Clone, Copy)]
-pub struct LogPrefix<'a>(pub(crate) Option<&'a RequestAudit>);
+pub struct LogPrefix<'a>(pub(super) Option<&'a str>);
 
 impl fmt::Display for LogPrefix<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.0.and_then(|a| a.name.as_deref()) {
+        match self.0 {
             Some(name) => write!(f, "[audit:{name}]"),
             None => f.write_str("[audit]"),
         }

@@ -3,16 +3,14 @@
 
 use super::budget::Reservation;
 use super::msg::{Outcome, Span};
-use super::order::{RequestAudit, Turn};
-use super::record::{LogPrefix, head_block, head_record, log_body};
-use super::store::{Store, ms};
+use super::order::Turn;
+use super::record::{head_block, head_record, log_body};
+use super::store::{RequestAudit, Store, ms};
 use super::stream::HeadPiece;
-use crate::types::Method;
 use bytes::Bytes;
 use reqwest::header::HeaderMap;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::oneshot;
 use tracing::debug;
 
 /// What a stored response is written with.
@@ -20,46 +18,43 @@ pub struct Target {
     pub(super) store: Arc<Store>,
     /// The key of the response record.
     pub(super) response: String,
-    pub(super) method: Method,
     /// Where this attempt stands among the attempts of the request.
     pub(super) turn: Turn,
-    /// Whether the auditor streams bodies past the limit, as it answered when
-    /// the response arrived.
-    pub(super) streams: bool,
     /// The response head, for a `response_partial` record.
     pub(super) version: reqwest::Version,
     pub(super) headers: HeaderMap,
+}
+
+impl Target {
+    /// The DEBUG event of a finished audit.
+    pub(super) fn event(&self, outcome: &str, seen: u64, span: &Span, took: Duration) {
+        debug!(
+            path = self.response.as_str(),
+            outcome,
+            response_bytes = seen,
+            body_ms = span.ms(),
+            response_record_ms = ms(took),
+            "audit"
+        );
+    }
 }
 
 /// Where what the task learns goes.
 pub enum Sink {
     Store(Target),
     /// Only logged: the request's audit data, for the log prefix.
-    Log(Option<Arc<RequestAudit>>),
+    Log(Arc<RequestAudit>),
 }
 
-impl Sink {
-    /// Whether the body is streamed to the auditor past the limit.
-    pub(super) const fn streams(&self) -> bool {
-        matches!(self, Self::Store(Target { streams: true, .. }))
-    }
-}
-
-/// One response's audit task: it waits for the caller's side to say how the
-/// body ended (see [`Outcome`]), and writes what it learns, or logs it.
+/// One response's audit task: told how the body ended (see [`Outcome`]), it
+/// writes what it learns, or logs it.
 pub struct BodyTask {
     pub(super) sink: Sink,
     pub(super) status: reqwest::StatusCode,
 }
 
 impl BodyTask {
-    pub(super) async fn run(mut self, rx: oneshot::Receiver<Outcome>) {
-        // The caller's side always sends before it goes; a sender that went
-        // without is as good as an incomplete body.
-        let outcome = rx.await.unwrap_or(Outcome::Incomplete {
-            seen: 0,
-            span: Span::default(),
-        });
+    pub(super) async fn run(mut self, outcome: Outcome) {
         // The records of the attempts of a request share their keys, and the
         // last attempt must be the last to write. The caller does not wait for
         // this: the chunks it reads wait in the channel, each holding its room
@@ -108,16 +103,17 @@ impl BodyTask {
     /// The body ended within the limit: store it as received.
     async fn finish(&self, prefix: Vec<Bytes>, room: Option<Reservation>, seen: u64, span: &Span) {
         let mut chunks = prefix;
-        let Sink::Store(target) = &self.sink else {
-            if tracing::event_enabled!(tracing::Level::DEBUG) {
+        let target = match &self.sink {
+            Sink::Store(target) => target,
+            Sink::Log(audit) => {
                 debug!(
                     "{} response: {}\n{}",
-                    self.prefix(),
+                    audit.prefix(),
                     self.status,
                     log_body(&chunks.concat())
                 );
+                return;
             }
-            return;
         };
         // The record starts with the status line and the headers, then the body.
         // The head is held in the budget when it fits, else written without it.
@@ -127,31 +123,26 @@ impl BodyTask {
         let (took, outcome) = target.store.write(&target.response, chunks, "stored").await;
         drop(head_room);
         drop(room);
-        self.event(outcome, seen, span, Some(took));
+        target.event(outcome, seen, span, took);
     }
 
     /// The body ended over the limit, and the auditor does not stream: it was
     /// only read to learn how it ends. This is how the auditor is, nothing
     /// lost to load.
     async fn discarded(&self, seen: u64, span: &Span) {
-        if matches!(self.sink, Sink::Store(_)) {
-            let note = format!(
-                "[body not audited: over audit_body_limit and the auditor does not stream, {seen} bytes seen]"
-            );
-            self.partial(
-                &note,
-                "partial: over the limit, auditor does not stream",
-                seen,
-                span,
-            )
-            .await;
-        } else {
+        if let Sink::Log(audit) = &self.sink {
             debug!(
                 "{} response: {} [body not logged: over audit_body_limit, {seen} bytes seen]",
-                self.prefix(),
+                audit.prefix(),
                 self.status
             );
+            return;
         }
+        let note = format!(
+            "[body not audited: over audit_body_limit and the auditor does not stream, {seen} bytes seen]"
+        );
+        let outcome = "partial: over the limit, auditor does not stream";
+        self.partial(&note, outcome, seen, span).await;
     }
 
     /// The caller dropped the body, or it failed.
@@ -162,43 +153,19 @@ impl BodyTask {
 
     /// Store a `response_partial` record with `note`, or log it.
     pub(super) async fn partial(&self, note: &str, outcome: &str, seen: u64, span: &Span) {
-        let Sink::Store(target) = &self.sink else {
-            debug!("{} response: {} {note}", self.prefix(), self.status);
-            return;
+        let target = match &self.sink {
+            Sink::Store(target) => target,
+            Sink::Log(audit) => {
+                debug!("{} response: {} {note}", audit.prefix(), self.status);
+                return;
+            }
         };
-        let path = target
-            .store
-            .stored()
-            .meta
-            .path(target.method, "response_partial");
+        let path = target.store.key("response_partial");
         let record = head_record(target.version, self.status, &target.headers, note);
         let (took, outcome) = target
             .store
             .write(&path, vec![Bytes::from(record)], outcome)
             .await;
-        self.event(outcome, seen, span, Some(took));
-    }
-
-    /// The log prefix of the call.
-    fn prefix(&self) -> LogPrefix<'_> {
-        LogPrefix(match &self.sink {
-            Sink::Store(target) => Some(&target.store.audit),
-            Sink::Log(audit) => audit.as_deref(),
-        })
-    }
-
-    /// The DEBUG event of a finished audit.
-    pub(super) fn event(&self, outcome: &str, seen: u64, span: &Span, record: Option<Duration>) {
-        debug!(
-            path = match &self.sink {
-                Sink::Store(target) => Some(target.response.as_str()),
-                Sink::Log(_) => None,
-            },
-            outcome,
-            response_bytes = seen,
-            body_ms = span.ms(),
-            response_record_ms = record.map(ms),
-            "audit"
-        );
+        target.event(outcome, seen, span, took);
     }
 }

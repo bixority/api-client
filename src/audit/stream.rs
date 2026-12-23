@@ -86,14 +86,14 @@ impl BodyTask {
         let started = Instant::now();
         let written = target
             .store
-            .auditor()
+            .auditor
             .write_audit_stream(&target.response, head.chain(prefix).chain(rest).boxed())
             .await;
         let took = started.elapsed();
         span.end();
         let seen = head_bytes + tail.taken.load(Ordering::Relaxed);
         match (tail.ended.get(), written) {
-            (Some(true), Ok(())) => self.event("stored (streamed)", seen, &span, Some(took)),
+            (Some(true), Ok(())) => target.event("stored (streamed)", seen, &span, took),
             (Some(false), _) => self.unended(seen, &span).await,
             // The writer failed, or stopped before the end of the body: how
             // the body ended for the caller is not known here.

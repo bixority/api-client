@@ -53,7 +53,8 @@ async fn an_audited_response_keeps_its_url_and_head() {
         audit: Some(Arc::new(RequestAudit::new(
             AuditConfig::new("t"),
             "/where",
-            true,
+            Method::Get,
+            &client.inner.transport.audit,
         ))),
     };
 

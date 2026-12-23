@@ -212,7 +212,8 @@ impl<'a> RequestBuilder<'a> {
                 std::sync::Arc::new(RequestAudit::new(
                     config,
                     &self.uri,
-                    inner.transport.audit.has_auditor(),
+                    self.method,
+                    &inner.transport.audit,
                 ))
             }),
         };

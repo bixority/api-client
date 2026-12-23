@@ -4,15 +4,13 @@
 use super::Auditor;
 use super::body::{Plan, tee};
 use super::budget::Budget;
-use super::order::RequestAudit;
-use super::record::{LogPrefix, head_block, log_body};
-use super::store::{Store, ms, record_request};
+use super::msg::{Outcome, Span};
+use super::store::{RequestAudit, ms};
 use super::task::{BodyTask, Sink, Target};
 use super::tracker::Tracker;
 use crate::cookies::CookieJar;
 use crate::transport::{AuditTimings, BodyAudit, Sent, Transport};
 use crate::types::{APIClientError, HttpRequest, Method};
-use bytes::Bytes;
 use futures::FutureExt;
 use futures::future::Either;
 use reqwest::ResponseBuilderExt;
@@ -22,16 +20,13 @@ use std::time::Instant;
 use tokio::sync::Semaphore;
 use tracing::{debug, error};
 
-/// The audit part of the transport: what every audited call shares. Cheap to
-/// clone, as the tasks that write the records keep it.
-#[derive(Clone)]
-pub struct AuditLayer(Arc<AuditShared>);
-
-pub struct AuditShared {
+/// The audit part of the transport: what every audited call shares, with the
+/// tasks that write the records.
+pub struct AuditLayer {
     cookies: Arc<CookieJar>,
     pub(super) auditor: Option<Arc<dyn Auditor>>,
     /// Bounds the audit writes in flight; `None` is unbounded.
-    pub(super) writes: Option<Arc<Semaphore>>,
+    pub(super) writes: Option<Semaphore>,
     /// The largest response body collected whole to be audited, at most the
     /// client budget (`pending`): a body that could not fit it would never be
     /// collected whole.
@@ -47,37 +42,23 @@ pub struct AuditShared {
     collecting: Arc<Budget>,
 }
 
-impl std::ops::Deref for AuditLayer {
-    type Target = AuditShared;
-
-    fn deref(&self) -> &AuditShared {
-        &self.0
-    }
-}
-
 impl AuditLayer {
     pub fn new(
         cookies: Arc<CookieJar>,
         auditor: Option<Arc<dyn Auditor>>,
-        writes: Option<Arc<Semaphore>>,
+        writes: Option<Semaphore>,
         body_limit: u64,
         pending_bytes: u64,
     ) -> Self {
-        let pending = Budget::new(pending_bytes);
-        Self(Arc::new(AuditShared {
+        Self {
             cookies,
             auditor,
             writes,
             body_limit: body_limit.min(pending_bytes),
             tracker: Arc::new(Tracker::default()),
-            collecting: Budget::new(pending.limit()),
-            pending,
-        }))
-    }
-
-    /// Whether an auditor is set.
-    pub(crate) fn has_auditor(&self) -> bool {
-        self.auditor.is_some()
+            collecting: Budget::new(pending_bytes),
+            pending: Budget::new(pending_bytes),
+        }
     }
 
     /// Wait until every audit write has ended.
@@ -96,65 +77,40 @@ impl AuditLayer {
         &self.pending
     }
 
-    /// Whether the call of `audit` is stored; else it is only logged.
-    fn stores(&self, audit: &RequestAudit) -> bool {
-        self.auditor.is_some() && audit.stored.is_some()
+    /// Run `task` on its own: the caller does not wait for it, `flush` does.
+    pub(super) fn spawn(&self, task: impl Future<Output = ()> + Send + 'static) {
+        let guard = self.tracker.start();
+        tokio::spawn(task.map(move |()| drop(guard)));
     }
 
     /// Send `req` through `transport`, auditing it: the request is recorded
     /// first, and the response body is handed to a task of its own. A request
-    /// that is neither stored nor logged at DEBUG goes straight through,
-    /// without the audit state machine. That one is boxed: it is large, and
-    /// a call that is not audited must not carry it.
+    /// whose audit nobody reads goes straight through, without the audit state
+    /// machine. That one is boxed: it is large, and a call that is not audited
+    /// must not carry it.
     pub(crate) fn send<'a>(
         &'a self,
         transport: &'a Transport,
         req: HttpRequest,
+        audit: Arc<RequestAudit>,
     ) -> impl Future<Output = Result<Sent, APIClientError>> + Send + 'a {
-        let stored = req.audit.as_deref().is_some_and(|audit| self.stores(audit));
-        if !stored && !tracing::event_enabled!(tracing::Level::DEBUG) {
+        if !audit.is_read() {
             return Either::Left(
                 transport
                     .send_http(req)
                     .map(|r| r.map(|resp| Sent { resp, audit: None })),
             );
         }
-        Either::Right(Box::pin(self.audited(transport, req, stored)))
+        Either::Right(Box::pin(self.audited(transport, req, audit)))
     }
-}
 
-/// What the response handling of one call works with.
-struct Ctx<'a> {
-    method: Method,
-    /// Set when the call is stored; shared with the tasks that write its records.
-    store: Option<Arc<Store>>,
-    /// The request's audit data when the call is only logged.
-    audit: Option<Arc<RequestAudit>>,
-    timings: AuditTimings,
-    layer: &'a AuditLayer,
-}
-
-impl AuditLayer {
     async fn audited(
         &self,
         transport: &Transport,
-        mut req: HttpRequest,
-        stored: bool,
+        req: HttpRequest,
+        audit: Arc<RequestAudit>,
     ) -> Result<Sent, APIClientError> {
-        let audit = req.audit.take();
-        let audit_response_body = audit.as_ref().is_none_or(|a| a.audit_response_body);
-        // A stored call keeps the request's audit data in its `Store`, a
-        // logged one in the context.
-        let (store, audit) = match audit {
-            Some(audit) if stored => (
-                Some(Arc::new(Store {
-                    layer: self.clone(),
-                    audit,
-                })),
-                None,
-            ),
-            audit => (None, audit),
-        };
+        let method = req.method;
         // The cookies the client adds: none when the request sets its own.
         let cookie_header = if req.headers.contains_key(COOKIE) {
             None
@@ -162,203 +118,117 @@ impl AuditLayer {
             self.cookies.cookie_header(&req.url)
         };
         let cookies = cookie_header.as_ref().and_then(|h| h.to_str().ok());
-
-        let mut ctx = Ctx {
-            method: req.method,
-            store,
-            audit,
-            timings: AuditTimings::default(),
-            layer: self,
-        };
         // Waits only when the audit memory is full.
-        record_request(
-            &req,
-            ctx.store.as_ref(),
-            cookies,
-            log_prefix(ctx.store.as_deref(), ctx.audit.as_deref()),
-            &mut ctx.timings,
-            self,
-        )
-        .await;
+        let request_bytes = audit.record_request(&req, cookies).await;
 
         let called = Instant::now();
         let sent = transport.send_http(req).await;
-        ctx.timings.head_ms = ms(called.elapsed());
-
+        let head_ms = ms(called.elapsed());
         let resp = match sent {
             Ok(resp) => resp,
             Err(err) => {
                 // Without the URL's query: search parameters can carry personal
                 // codes.
                 let text = err.redacted();
-                error!("{} error response: {}", ctx.prefix(), text);
+                error!("{} error response: {}", audit.prefix(), text);
                 // The request record has no response record without this: the error record
                 // carries the request's id, so the two can be matched.
-                if let Some(store) = ctx.store.take() {
-                    let path = store.stored().meta.path(ctx.method, "response_error");
-                    self.write_apart(store, path, format!("{text}\n"), "error");
+                if let Some(store) = &audit.stored {
+                    store.record_error(&text);
                 }
                 return Err(err);
             }
         };
-
-        if !audit_response_body {
-            if ctx.store.is_none() {
-                debug!("{} response: {} (body muted)", ctx.prefix(), resp.status());
-            }
-            return Ok(ctx.sent(resp));
-        }
-        if has_no_body(ctx.method, &resp) {
-            return Ok(ctx.empty(resp));
-        }
-        if ctx.store.is_none()
-            && resp
-                .content_length()
-                .is_some_and(|n| n > ctx.layer.body_limit)
-        {
-            return Ok(ctx.head_only(resp));
-        }
-        ctx.collect(resp)
-    }
-}
-
-impl AuditLayer {
-    /// Write a small `record` of a response without a body in a task of its
-    /// own, after the records of the attempts before it. The caller does not
-    /// wait for it. It is not reserved in the budget: it holds a few lines.
-    fn write_apart(&self, store: Arc<Store>, path: String, record: String, outcome: &'static str) {
-        let guard = self.tracker.start();
-        let mut turn = store.stored().order.turn();
-        tokio::spawn(async move {
-            let _guard = guard;
-            turn.wait().await;
-            let record = vec![Bytes::from(record)];
-            let (took, outcome) = store.write(&path, record, outcome).await;
-            debug!(
-                path = path.as_str(),
-                outcome,
-                response_bytes = 0u64,
-                response_record_ms = ms(took),
-                "audit"
-            );
-        });
-    }
-}
-
-/// Whether the response has no body to read: the reply to a `HEAD`, a 204 or
-/// 304, or a `Content-Length` of 0.
-fn has_no_body(method: Method, resp: &reqwest::Response) -> bool {
-    method == Method::Head
-        || matches!(resp.status().as_u16(), 204 | 304)
-        || resp.content_length() == Some(0)
-}
-
-/// The prefix of the log lines of a call, from its audit data.
-fn log_prefix<'a>(store: Option<&'a Store>, audit: Option<&'a RequestAudit>) -> LogPrefix<'a> {
-    LogPrefix(store.map(|s| &*s.audit).or(audit))
-}
-
-impl Ctx<'_> {
-    fn prefix(&self) -> LogPrefix<'_> {
-        log_prefix(self.store.as_deref(), self.audit.as_deref())
-    }
-
-    fn sent(self, resp: reqwest::Response) -> Sent {
-        Sent {
+        let (resp, body) = self.answer(&audit, method, resp)?;
+        let timings = AuditTimings {
+            head_ms,
+            request_bytes,
+            body,
+        };
+        Ok(Sent {
             resp,
-            audit: Some(self.timings),
-        }
+            audit: Some(timings),
+        })
     }
 
-    /// No body: the empty record is written at once.
-    fn empty(mut self, resp: reqwest::Response) -> Sent {
-        self.timings.body = Some(BodyAudit::Collect);
-        if let Some(store) = self.store.take() {
-            // The record is the status line and headers, with an empty body.
-            let path = store.stored().meta.path(self.method, "response");
-            let record = head_block(resp.version(), resp.status(), resp.headers());
-            self.layer.write_apart(store, path, record, "stored");
-        } else {
-            debug!(
-                "{} response: {}\n{}",
-                self.prefix(),
-                resp.status(),
-                log_body(&[])
-            );
-        }
-        self.sent(resp)
-    }
-
-    /// Nothing is stored and the body is longer than the limit: only the head
-    /// is logged.
-    fn head_only(mut self, resp: reqwest::Response) -> Sent {
-        self.timings.body = Some(BodyAudit::HeadOnly);
-        if let Some(n) = resp.content_length() {
-            debug!(
-                "{} response: {} [body not logged: content-length {n}]",
-                self.prefix(),
-                resp.status()
-            );
-        } else {
-            debug!(
-                "{} response: {} [body not logged: unknown length]",
-                self.prefix(),
-                resp.status()
-            );
-        }
-        self.sent(resp)
-    }
-
-    /// The body goes to the caller, and to a task of its own that stores (or
-    /// logs) it once the caller has read it. `send()` does not wait for it.
-    fn collect(mut self, mut resp: reqwest::Response) -> Result<Sent, APIClientError> {
-        self.timings.body = Some(BodyAudit::Collect);
+    /// Audit the response: its body goes to the caller, and to a task of its
+    /// own that stores (or logs) it once the caller has read it. `send()` does
+    /// not wait for it.
+    fn answer(
+        &self,
+        audit: &Arc<RequestAudit>,
+        method: Method,
+        mut resp: reqwest::Response,
+    ) -> Result<(reqwest::Response, Option<BodyAudit>), APIClientError> {
         let (status, version) = (resp.status(), resp.version());
+        if !audit.audit_response_body {
+            if audit.stored.is_none() {
+                debug!("{} response: {status} (body muted)", audit.prefix());
+            }
+            return Ok((resp, None));
+        }
+        // Nothing to read: the reply to a `HEAD`, a 204 or 304, or a
+        // `Content-Length` of 0.
         let known = resp.content_length();
-        let known_over = known.is_some_and(|n| n > self.layer.body_limit);
+        let empty =
+            method == Method::Head || matches!(status.as_u16(), 204 | 304) || known == Some(0);
+        let over = known.filter(|n| !empty && *n > self.body_limit);
+        let mut streams = false;
+        let sink = if let Some(store) = &audit.stored {
+            let response = store.key("response");
+            // Past the limit a body goes on only to an auditor that
+            // streams it. For any other the caller's side stops sending
+            // at the limit (at the first byte when the length is known to
+            // be over), so that the rest takes no budget.
+            streams = store.auditor.streams_bodies(&response);
+            Sink::Store(Target {
+                turn: store.order.turn(),
+                store: store.clone(),
+                response,
+                version,
+                headers: resp.headers().clone(),
+            })
+        } else {
+            if let Some(n) = over {
+                debug!(
+                    "{} response: {status} [body not logged: content-length {n}]",
+                    audit.prefix()
+                );
+                return Ok((resp, Some(BodyAudit::HeadOnly)));
+            }
+            Sink::Log(audit.clone())
+        };
+        let task = BodyTask { sink, status };
+        if empty {
+            // Not left to the caller, who may never read it.
+            self.spawn(task.run(Outcome::Ended {
+                prefix: Vec::new(),
+                room: None,
+                seen: 0,
+                span: Span::default(),
+            }));
+            return Ok((resp, Some(BodyAudit::Collect)));
+        }
+
         // The caller's response gets the head as it is, moved out of the one
-        // that is read here; the task keeps a copy only when it stores.
+        // that is read here.
         let headers = std::mem::take(resp.headers_mut());
         let extensions = std::mem::take(resp.extensions_mut());
         let url = resp.url().clone();
-        let sink = match self.store.take() {
-            Some(store) => {
-                let response = store.stored().meta.path(self.method, "response");
-                // Past the limit a body goes on only to an auditor that
-                // streams it. For any other the caller's side stops sending
-                // at the limit (at the first byte when the length is known to
-                // be over), so that the rest takes no budget.
-                let streams = store.auditor().streams_bodies(&response);
-                Sink::Store(Target {
-                    turn: store.stored().order.turn(),
-                    store,
-                    response,
-                    method: self.method,
-                    streams,
-                    version,
-                    headers: headers.clone(),
-                })
-            }
-            None => Sink::Log(self.audit.take()),
-        };
         // The most a collecting body may take (see `Plan`): the length when it
         // is known and within the limit, else the limit; none when the body is
         // known to be over it.
-        let collect = if known_over {
+        let collect = if over.is_some() {
             0
         } else {
-            known.unwrap_or(self.layer.body_limit)
+            known.unwrap_or(self.body_limit)
         };
         let tee = tee(
             resp.bytes_stream(),
-            self.layer.pending.clone(),
-            self.layer.collecting.clone(),
-            Plan {
-                collect,
-                streams: sink.streams(),
-            },
+            self.pending.clone(),
+            self.collecting.clone(),
+            Plan { collect, streams },
         );
-
         let mut http_resp = http::Response::builder()
             .status(status)
             .version(version)
@@ -366,15 +236,17 @@ impl Ctx<'_> {
             .body(reqwest::Body::wrap_stream(tee.caller))?;
         *http_resp.headers_mut() = headers;
         http_resp.extensions_mut().extend(extensions);
-
-        let task = BodyTask { sink, status };
         // Spawned now, not when the body is dropped: a drop may happen outside
         // a runtime.
-        let guard = self.layer.tracker.start();
-        tokio::spawn(async move {
-            let _guard = guard;
-            task.run(tee.rx).await;
+        self.spawn(async move {
+            // The caller's side always sends before it goes; a sender that went
+            // without is as good as an incomplete body.
+            let outcome = tee.rx.await.unwrap_or(Outcome::Incomplete {
+                seen: 0,
+                span: Span::default(),
+            });
+            task.run(outcome).await;
         });
-        Ok(self.sent(reqwest::Response::from(http_resp)))
+        Ok((http_resp.into(), Some(BodyAudit::Collect)))
     }
 }

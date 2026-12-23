@@ -78,10 +78,10 @@ impl APIClient {
         // collects it (it is stored, or logged at DEBUG): otherwise nothing
         // would read it, and the retry would wait for nothing.
         #[cfg(feature = "audit-core")]
-        let drain = req.audit.as_ref().is_some_and(|audit| {
-            audit.audit_response_body
-                && (audit.stored.is_some() || tracing::event_enabled!(tracing::Level::DEBUG))
-        });
+        let drain = req
+            .audit
+            .as_ref()
+            .is_some_and(|audit| audit.audit_response_body && audit.is_read());
 
         let mut attempt = 0;
         loop {

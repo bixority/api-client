@@ -4,6 +4,8 @@ use crate::types::{APIClientError, HttpRequest};
 
 #[cfg(feature = "audit-core")]
 use crate::audit::AuditLayer;
+#[cfg(feature = "audit-core")]
+use std::sync::Arc;
 
 /// What the transport returns: the response, and what the audit learned.
 pub struct Sent {
@@ -17,12 +19,12 @@ pub struct Sent {
 pub struct Transport {
     http: reqwest::Client,
     #[cfg(feature = "audit-core")]
-    pub(crate) audit: AuditLayer,
+    pub(crate) audit: Arc<AuditLayer>,
 }
 
 impl Transport {
     #[cfg(feature = "audit-core")]
-    pub(crate) const fn new(http: reqwest::Client, audit: AuditLayer) -> Self {
+    pub(crate) const fn new(http: reqwest::Client, audit: Arc<AuditLayer>) -> Self {
         Self { http, audit }
     }
 
@@ -34,12 +36,12 @@ impl Transport {
     /// Send `req`, audited when it carries an `AuditConfig`.
     pub(crate) fn send(
         &self,
-        req: HttpRequest,
+        #[cfg_attr(not(feature = "audit-core"), allow(unused_mut))] mut req: HttpRequest,
     ) -> impl std::future::Future<Output = Result<Sent, APIClientError>> + Send + '_ {
         use futures::FutureExt;
         #[cfg(feature = "audit-core")]
-        if req.audit.is_some() {
-            return futures::future::Either::Left(self.audit.send(self, req));
+        if let Some(audit) = req.audit.take() {
+            return futures::future::Either::Left(self.audit.send(self, req, audit));
         }
         let f = self
             .send_http(req)

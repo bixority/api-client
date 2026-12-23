@@ -8,6 +8,8 @@ mod response;
 mod status;
 
 #[cfg(feature = "audit-core")]
+pub(crate) use audit::new_key_stem;
+#[cfg(feature = "audit-core")]
 pub use audit::{AuditConfig, AuditMetadata};
 pub use error::APIClientError;
 pub use headers::Headers;
