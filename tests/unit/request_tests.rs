@@ -339,6 +339,68 @@ async fn bounded_body_checks_declared_and_streamed_lengths() -> TestResult {
     Ok(())
 }
 
+/// Answers with a head that declares `length` bytes, and `body`.
+async fn declaring(length: u64, body: &'static [u8]) -> super::support::Server {
+    serve(move |_, _| {
+        let mut out = format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n").into_bytes();
+        out.extend_from_slice(body);
+        Reply::raw(out)
+    })
+    .await
+}
+
+#[tokio::test]
+async fn text_replaces_bytes_that_are_not_utf8() -> TestResult {
+    let server = declaring(3, b"a\xffb").await;
+    let client = APIClient::new(&server.url).build()?;
+    assert_eq!(client.get("/").send().await?.text().await?, "a\u{fffd}b");
+    Ok(())
+}
+
+/// A declared length that cannot be allocated must not end the process.
+#[tokio::test]
+async fn an_absurd_declared_length_does_not_panic() -> TestResult {
+    let server = declaring(1 << 63, b"abc").await;
+    let client = APIClient::new(&server.url).build()?;
+    let response = client.get("/").send().await?;
+    let read = response.bytes_limited(usize::MAX);
+    // The server keeps the connection open, so the body never ends.
+    let waited = tokio::time::timeout(Duration::from_millis(200), read).await;
+    assert!(waited.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_failed_body_read_names_the_url() -> TestResult {
+    let server = serve(|_, _| {
+        Reply::raw(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n".to_vec())
+    })
+    .await;
+    let client = APIClient::new(&server.url).build()?;
+    let error = client.get("/path").send().await?.bytes().await;
+    let text = error.expect_err("a bad chunk").to_string();
+    assert!(text.contains("/path"), "{text}");
+    Ok(())
+}
+
+/// The declared length counts for an audited response too: it is refused
+/// before the body is read.
+#[cfg(feature = "audit-core")]
+#[tokio::test]
+async fn an_audited_response_over_the_limit_is_refused_at_once() -> TestResult {
+    use super::support::recorder::{Recorder, client};
+    let server = declaring(1000, b"").await;
+    let client = client(&server.url, &std::sync::Arc::new(Recorder::default())).build()?;
+    let audit = crate::AuditConfig::new("x");
+    let response = client.get("/").audit(audit).send().await?;
+    let read = tokio::time::timeout(Duration::from_secs(5), response.bytes_limited(10)).await?;
+    assert!(matches!(
+        read,
+        Err(APIClientError::ResponseTooLarge { limit: 10 })
+    ));
+    Ok(())
+}
+
 #[test]
 fn timeout_classification_covers_transport_io_and_queue_errors() {
     assert!(APIClientError::QueueTimeout.is_timeout());

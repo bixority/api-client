@@ -180,3 +180,52 @@ fn a_redacted_error_without_a_url_is_its_text() {
     let err = crate::APIClientError::ConcurrencyClosed;
     assert_eq!(err.redacted(), "concurrency limiter closed");
 }
+
+/// A response in `pieces` whose head has `headers`. Its body does not know its
+/// length, as the one of an audited response.
+fn in_pieces(headers: &[(&str, &str)], pieces: &[&'static str]) -> HttpResponse {
+    let pieces: Vec<_> = pieces.iter().map(|p| std::io::Result::Ok(*p)).collect();
+    let body = reqwest::Body::wrap_stream(futures::stream::iter(pieces));
+    let mut resp = http::Response::builder();
+    for (name, value) in headers {
+        resp = resp.header(*name, *value);
+    }
+    let resp = resp.body(body).expect("response");
+    HttpResponse::from_reqwest(reqwest::Response::from(resp), None)
+}
+
+/// A server can declare a wrong length beside a transfer encoding, which wins;
+/// older versions of `hyper` leave both headers in place.
+#[tokio::test]
+async fn a_wrong_content_length_loses_no_part_of_the_body() {
+    let encoded = ("transfer-encoding", "chunked");
+    for pieces in [
+        &["hello", " world!"][..],
+        &["abc", "hello"],
+        &["hello", "hello"],
+        &["", "hello", "", "x"],
+        &["hello"],
+        &[],
+    ] {
+        let want = pieces.concat();
+        for length in ["0", "3", "5", "10", "500"] {
+            let length = ("content-length", length);
+            for headers in [&[length][..], &[length, encoded]] {
+                let response = || in_pieces(headers, pieces);
+                assert_eq!(
+                    response().bytes().await.expect("bytes"),
+                    want,
+                    "{headers:?}"
+                );
+                assert_eq!(response().text().await.expect("text"), want, "{headers:?}");
+            }
+            let headers = [length, encoded];
+            let read = in_pieces(&headers, pieces).bytes_limited(want.len()).await;
+            assert_eq!(read.expect("within the limit"), want, "{headers:?}");
+            if let Some(less) = want.len().checked_sub(1) {
+                let read = in_pieces(&headers, pieces).bytes_limited(less).await;
+                assert!(read.is_err(), "{headers:?} {pieces:?}");
+            }
+        }
+    }
+}

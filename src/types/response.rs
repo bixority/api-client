@@ -65,32 +65,50 @@ impl HttpResponse {
     ///
     /// # Errors
     ///
-    /// Returns an error if the body cannot be read, the response was already consumed,
-    /// or fails to deserialize into `T`.
+    /// Returns an error if the body cannot be read or fails to deserialize into `T`.
     pub async fn json<T: DeserializeOwned>(self) -> Result<T, APIClientError> {
         let _permit = self.permit;
         self.inner.json::<T>().await.map_err(APIClientError::from)
     }
 
-    /// Consume the response, returning the body as UTF-8 text.
+    /// Consume the response, returning the body as UTF-8 text; what is not
+    /// valid UTF-8 is replaced with `U+FFFD`. Another `charset` is decoded only
+    /// when some crate in the build turns on the `charset` feature of `reqwest`.
     ///
     /// # Errors
     ///
-    /// Returns an error if the body cannot be read, the response was already consumed,
-    /// or is not valid UTF-8.
+    /// Returns an error if the body cannot be read.
     pub async fn text(self) -> Result<String, APIClientError> {
-        let _permit = self.permit;
-        self.inner.text().await.map_err(APIClientError::from)
+        let other_charset = self.header_value("content-type").is_some_and(|v| {
+            let v = v.as_bytes().to_ascii_lowercase();
+            let names = |s: &[u8]| v.windows(s.len()).any(|w| w == s);
+            names(b"charset") && !names(b"utf-8")
+        });
+        if other_charset {
+            let _permit = self.permit;
+            return self.inner.text().await.map_err(APIClientError::from);
+        }
+        let body = self.collect(usize::MAX).await?;
+        let marks = [&b"\xef\xbb\xbf"[..], b"\xff\xfe", b"\xfe\xff"];
+        if marks.iter().any(|mark| body.starts_with(mark)) {
+            // `reqwest` drops the byte order mark, and decodes UTF-16 by it,
+            // with that feature only.
+            return Ok(reqwest::Response::from(http::Response::new(body))
+                .text()
+                .await?);
+        }
+        // Valid UTF-8 in a buffer of our own is taken over, not copied.
+        Ok(String::from_utf8(Vec::from(body))
+            .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
     }
 
     /// Consume the response, returning the body as bytes.
     ///
     /// # Errors
     ///
-    /// Returns an error if the body cannot be read or the response was already consumed.
+    /// Returns an error if the body cannot be read.
     pub async fn bytes(self) -> Result<Bytes, APIClientError> {
-        let _permit = self.permit;
-        self.inner.bytes().await.map_err(APIClientError::from)
+        self.collect(usize::MAX).await
     }
 
     /// Consume the response, returning at most `limit` bytes of its body.
@@ -102,26 +120,56 @@ impl HttpResponse {
     ///
     /// Returns an error if the body cannot be read or exceeds `limit`.
     pub async fn bytes_limited(self, limit: usize) -> Result<Bytes, APIClientError> {
-        let content_length = self.inner.content_length();
-        let limit_u64 = u64::try_from(limit).unwrap_or(u64::MAX);
-        if content_length.is_some_and(|length| length > limit_u64) {
+        self.collect(limit).await
+    }
+
+    /// Read the body, of at most `limit` bytes: a body that arrives in one
+    /// piece as it is, any other into one buffer of its declared length.
+    /// (`reqwest` keeps the pieces and then joins them: the body twice.)
+    async fn collect(mut self, limit: usize) -> Result<Bytes, APIClientError> {
+        // The body of an audited response does not know its length; the header
+        // does, but it counts for nothing beside a transfer encoding.
+        let declared = self.inner.content_length().or_else(|| {
+            if self.header_value("transfer-encoding").is_some() {
+                return None;
+            }
+            let value = self.header_value("content-length")?;
+            value.to_str().ok()?.parse().ok()
+        });
+        let declared = declared.map_or(0, |n| usize::try_from(n).unwrap_or(usize::MAX));
+        if declared > limit {
             return Err(APIClientError::ResponseTooLarge { limit });
         }
-
-        let capacity = content_length
-            .and_then(|length| usize::try_from(length).ok())
-            .unwrap_or(4096)
-            .min(limit);
-        let mut body = Vec::with_capacity(capacity);
-        let mut stream = self.bytes_stream()?;
-        while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(APIClientError::from)?;
-            if body.len().saturating_add(chunk.len()) > limit {
+        // The header values share the first read buffer, which could not be
+        // used again while they live.
+        self.inner.headers_mut().clear();
+        let mut whole = Bytes::new();
+        let mut body = Vec::new();
+        while let Some(chunk) = self
+            .inner
+            .chunk()
+            .await
+            .map_err(|e| e.with_url(self.inner.url().clone()))?
+        {
+            // One of the two is empty.
+            if chunk.len() > limit - whole.len() - body.len() {
                 return Err(APIClientError::ResponseTooLarge { limit });
+            }
+            if whole.is_empty() && body.is_empty() && chunk.len() == declared {
+                whole = chunk;
+                continue;
+            }
+            if body.is_empty() {
+                // Only a hint: when it cannot be had, the buffer grows.
+                let _ = body.try_reserve_exact(declared);
+                // More than was declared: it was not the whole body.
+                body.extend_from_slice(&std::mem::take(&mut whole));
             }
             body.extend_from_slice(&chunk);
         }
-        Ok(Bytes::from(body))
+        // The caller may keep the body: no more than its length.
+        body.shrink_to_fit();
+        Ok(if body.is_empty() { whole } else { body.into() })
     }
 
     /// Consume the response, returning the body as a stream of bytes.
@@ -132,7 +180,7 @@ impl HttpResponse {
     ///
     /// # Errors
     ///
-    /// Returns an error if the response was already consumed.
+    /// It never fails today.
     pub fn bytes_stream(
         self,
     ) -> Result<impl Stream<Item = reqwest::Result<Bytes>>, APIClientError> {
