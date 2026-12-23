@@ -11,8 +11,7 @@ pub struct HttpRequest {
     pub(crate) url: url::Url,
     pub(crate) headers: HeaderMap,
     pub(crate) body: Option<bytes::Bytes>,
-    /// The total time limit, resolved against the client's default when the
-    /// request is built; `None` is no limit.
+    /// The total time limit; `None` is the client's.
     pub(crate) timeout: Option<Duration>,
     pub(crate) hold_permit: bool,
     /// Shared by the clones of this request, i.e. its attempts.

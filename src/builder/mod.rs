@@ -264,6 +264,7 @@ impl APIClientBuilder {
     pub fn build(self) -> Result<APIClient, APIClientError> {
         let cookies = Arc::new(CookieJar::new());
         let mut client_builder = reqwest::Client::builder()
+            .timeout(Duration::from_secs(self.timeout_secs))
             .connect_timeout(Duration::from_secs(self.connect_timeout_secs))
             .redirect(self.redirect_policy.to_reqwest());
 
@@ -313,7 +314,6 @@ impl APIClientBuilder {
             semaphore: self.max_concurrent.map(|n| Arc::new(limiter(n))),
             cookies,
             cookie_store: self.cookie_store,
-            default_timeout: Some(Duration::from_secs(self.timeout_secs)),
             retry: self.retry,
             queue_deadline: self.queue_deadline,
             hold_permit_default: self.hold_permit_until_body_end,

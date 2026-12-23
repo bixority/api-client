@@ -22,8 +22,6 @@ pub struct ClientInner {
     pub(crate) cookies: Arc<CookieJar>,
     /// Whether `cookies` is the client's cookie store; `false` when cookies are off.
     pub(crate) cookie_store: bool,
-    /// The total time limit of a request that sets none of its own.
-    pub(crate) default_timeout: Option<Duration>,
     pub(crate) retry: RetryPolicy,
     pub(crate) queue_deadline: Option<Duration>,
     pub(crate) hold_permit_default: bool,

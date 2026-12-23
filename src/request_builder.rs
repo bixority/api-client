@@ -11,18 +11,6 @@ use std::borrow::Cow;
 use std::time::Duration;
 use url::form_urlencoded::Serializer;
 
-/// The total time limit of a request, before it is resolved against the
-/// client's default.
-#[derive(Clone, Copy)]
-enum RequestTimeout {
-    /// The client's `timeout_secs`.
-    Default,
-    /// This limit instead.
-    After(Duration),
-    /// No limit.
-    None,
-}
-
 /// A request under construction, started with [`APIClient::get`],
 /// [`APIClient::post`], [`APIClient::req`] and the like. Nothing is sent until
 /// [`Self::send`]; a bad header or JSON value is reported there.
@@ -35,7 +23,8 @@ pub struct RequestBuilder<'a> {
     query: String,
     headers: HeaderMap,
     body: Option<Bytes>,
-    timeout: RequestTimeout,
+    /// Instead of the client's `timeout_secs`; `Duration::MAX` is no limit.
+    timeout: Option<Duration>,
     hold_permit: Option<bool>,
     error: Option<APIClientError>,
     #[cfg(feature = "audit-core")]
@@ -51,7 +40,7 @@ impl<'a> RequestBuilder<'a> {
             query: String::new(),
             headers: HeaderMap::new(),
             body: None,
-            timeout: RequestTimeout::Default,
+            timeout: None,
             hold_permit: None,
             error: None,
             #[cfg(feature = "audit-core")]
@@ -156,13 +145,13 @@ impl<'a> RequestBuilder<'a> {
     /// Limit this request's total time, from sending to the end of the body,
     /// instead of the client's `timeout_secs`.
     pub const fn timeout(mut self, timeout: Duration) -> Self {
-        self.timeout = RequestTimeout::After(timeout);
+        self.timeout = Some(timeout);
         self
     }
 
     /// Put no time limit on this request.
     pub const fn no_timeout(mut self) -> Self {
-        self.timeout = RequestTimeout::None;
+        self.timeout = Some(Duration::MAX);
         self
     }
 
@@ -201,11 +190,7 @@ impl<'a> RequestBuilder<'a> {
             url,
             headers: self.headers,
             body: self.body,
-            timeout: match self.timeout {
-                RequestTimeout::Default => inner.default_timeout,
-                RequestTimeout::After(limit) => Some(limit),
-                RequestTimeout::None => None,
-            },
+            timeout: self.timeout,
             hold_permit: self.hold_permit.unwrap_or(inner.hold_permit_default),
             #[cfg(feature = "audit-core")]
             audit: self.audit.and_then(|config| {
