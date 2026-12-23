@@ -55,17 +55,6 @@ struct Line {
     queue: BTreeMap<(bool, u64), Waiter>,
 }
 
-impl Line {
-    /// Whether a reservation that goes `ahead` (or not) has nobody before it.
-    fn clear_for(&self, ahead: bool) -> bool {
-        if ahead {
-            self.queue.first_key_value().is_none_or(|(key, _)| key.0)
-        } else {
-            self.queue.is_empty()
-        }
-    }
-}
-
 /// One reservation waiting for room.
 struct Waiter {
     bytes: u64,
@@ -189,21 +178,14 @@ impl Budget {
         }
         #[cfg(test)]
         self.waited.fetch_add(1, Ordering::SeqCst);
-        match self.enter(bytes, ahead) {
-            Ok(held) => held,
-            Err(queued) => queued.await,
-        }
+        self.enter(bytes, ahead).await
     }
 
-    /// Join the line, unless there is room and nobody ahead.
-    fn enter(self: &Arc<Self>, bytes: u64, ahead: bool) -> Result<Reservation, Queued> {
+    /// Join the line, and take the room at once when there is some by now and
+    /// nobody ahead.
+    fn enter(self: &Arc<Self>, bytes: u64, ahead: bool) -> Queued {
         let mut refused = Vec::new();
         let mut line = self.lock();
-        if line.clear_for(ahead)
-            && let Some(held) = self.take(bytes)
-        {
-            return Ok(held);
-        }
         let id = (!ahead, line.next);
         line.next += 1;
         let (grant, slot) = oneshot::channel();
@@ -217,11 +199,11 @@ impl Budget {
         self.serve(&mut line, &mut refused);
         drop(line);
         drop(refused);
-        Err(Queued {
+        Queued {
             budget: self.clone(),
             id,
             slot,
-        })
+        }
     }
 
     /// Grant room to the waiters at the head of the line, while it lasts.
