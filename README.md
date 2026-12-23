@@ -255,36 +255,6 @@ fn client() -> Result<APIClient, APIClientError> {
 }
 ```
 
-### Background writes
-
-`BackgroundAuditor` wraps any auditor and writes in the background, so a slow store does not delay a request, until its queue is full:
-
-```rust
-use api_client::{APIClient, APIClientError, Auditor, BackgroundAuditor, BackgroundOptions};
-use std::sync::Arc;
-
-async fn run(auditor: Arc<dyn Auditor>) -> Result<(), APIClientError> {
-    let background = BackgroundAuditor::new(auditor, BackgroundOptions::default());
-    let client = APIClient::new("https://api.example.com")
-        .with_auditor(Arc::new(background.clone()))
-        .build()?;
-
-    // ... requests ...
-
-    client.flush_audit().await;
-    background.flush().await; // before a clean shutdown
-    Ok(())
-}
-```
-
-Records wait in a queue bounded by bytes (default 64 MiB); one that does not fit waits for room, as the client's own
-audit memory does, so nothing is dropped for load. 16 writers run at once and each write gets 30 s (`timed_out()`, the
-guard against a store that hangs); see `BackgroundOptions`. The trade-offs:
-records still queued are lost if the process is killed, the request record is no longer stored before the request is
-sent, and the records of retried `GET` attempts may land out of order. Streamed response bodies are passed to the
-inner auditor directly. `APIClient::flush_audit` waits for the audit tasks of the client; call
-`BackgroundAuditor::flush` as well to wait for the queued writes.
-
 ### Per-Request Configuration
 
 Audit logging is configured per request with `RequestBuilder::audit(AuditConfig)`: the audit name, the root path

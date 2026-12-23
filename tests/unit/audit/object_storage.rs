@@ -29,7 +29,7 @@ fn only_a_backend_that_streams_is_said_to_stream_bodies() {
     assert!(!auditor.streams_bodies("HTTPS://host/key.txt"));
 }
 
-/// The store's error reaches whoever wrote: the layer, or a `BackgroundAuditor`.
+/// The store's error reaches the layer.
 #[tokio::test]
 async fn a_write_the_store_refuses_is_an_error() {
     let auditor = ObjectStorageAuditor::new(object_storage_client::ObjectStorageClient::new());

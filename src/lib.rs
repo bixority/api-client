@@ -17,10 +17,10 @@ pub mod types;
 #[path = "../tests/unit/mod.rs"]
 mod unit_tests;
 
+#[cfg(feature = "audit-core")]
+pub use crate::audit::Auditor;
 #[cfg(feature = "audit")]
 pub use crate::audit::ObjectStorageAuditor;
-#[cfg(feature = "audit-core")]
-pub use crate::audit::{Auditor, BackgroundAuditor, BackgroundOptions};
 pub use crate::builder::{APIClientBuilder, RedirectPolicy};
 pub use crate::client::APIClient;
 pub(crate) use crate::client::ClientInner;

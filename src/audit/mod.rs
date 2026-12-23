@@ -1,5 +1,4 @@
 mod auditor;
-mod background;
 mod body;
 mod budget;
 mod curl;
@@ -16,7 +15,6 @@ mod tracker;
 pub use curl::{pretty_body, request_to_curl, request_to_curl_chunks, shell_quote};
 
 pub use auditor::Auditor;
-pub use background::{BackgroundAuditor, BackgroundOptions};
 #[cfg(test)]
 pub(crate) use body::{Plan, Tee, tee};
 #[cfg(test)]

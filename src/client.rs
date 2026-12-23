@@ -107,10 +107,6 @@ impl APIClient {
     /// A response the caller keeps but never reads to its end or drops keeps
     /// this call waiting; see the known limit at
     /// [`APIClientBuilder::audit_pending_bytes`].
-    ///
-    /// With a [`BackgroundAuditor`](crate::BackgroundAuditor), also call its
-    /// `flush()`: it accepts a record at once, and this does not wait for its
-    /// queue.
     #[cfg(feature = "audit-core")]
     pub async fn flush_audit(&self) {
         self.inner.transport.audit.flush().await;
