@@ -329,6 +329,20 @@ impl Reservation {
         self.bytes += std::mem::take(&mut other.bytes);
     }
 
+    /// Hold `bytes` from now on, for a holder that learns the size of what it
+    /// makes only when it is made. More than was reserved is taken without a
+    /// wait, even when it does not fit: waiting while something is held could
+    /// wait for itself. The others wait until it fits again.
+    pub(crate) fn resize(&mut self, bytes: u64) {
+        if let Some(more) = bytes.checked_sub(self.bytes) {
+            let before = self.budget.used.fetch_add(more, Ordering::SeqCst);
+            self.budget.note_peak(before.saturating_add(more));
+            self.bytes = bytes;
+        } else {
+            self.shrink_to(bytes);
+        }
+    }
+
     /// Keep only `bytes` of what is held, and give the rest back now.
     pub(crate) fn shrink_to(&mut self, bytes: u64) {
         if bytes < self.bytes {

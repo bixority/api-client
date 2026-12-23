@@ -4,7 +4,7 @@ use super::Auditor;
 use super::layer::AuditLayer;
 use super::order::{RequestAudit, Stored};
 use super::record::LogPrefix;
-use super::utils::{request_to_curl, request_to_curl_chunks};
+use super::utils::{request_size, request_to_curl, request_to_curl_chunks};
 use crate::transport::AuditTimings;
 use crate::types::HttpRequest;
 use bytes::Bytes;
@@ -96,6 +96,9 @@ pub async fn record_request(
         debug!("{prefix} request: {curl}");
         return;
     };
+    // Reserved before the record is made, as it can be a copy of the body: what
+    // waits for room holds nothing but the request itself.
+    let mut held = layer.pending.reserve(request_size(req) as u64).await;
     let chunks = request_to_curl_chunks(
         req.url.as_str(),
         req.method,
@@ -106,7 +109,7 @@ pub async fn record_request(
     let bytes: u64 = chunks.iter().map(|c| c.len() as u64).sum();
     timings.request_bytes = bytes;
     let path = store.stored().meta.path(req.method, "request");
-    let held = layer.pending.reserve(bytes).await;
+    held.resize(bytes);
     let store = store.clone();
     let guard = layer.tracker.start();
     tokio::spawn(async move {

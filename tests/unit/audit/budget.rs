@@ -2,6 +2,7 @@
 //! waits for room and is woken when some comes back.
 
 use crate::audit::{Budget, Reservation};
+use futures::FutureExt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -335,5 +336,21 @@ async fn reservations_ahead_wait_in_turn_and_before_the_ordinary_line() {
             .expect("task");
     }
     assert_eq!(*order.lock().expect("lock"), ["ahead1", "ahead2", "plain"]);
+    assert_eq!(budget.used(), 0);
+}
+
+/// A reservation grown past the budget waits for nobody, and the others wait
+/// until it fits again.
+#[tokio::test]
+async fn a_reservation_can_be_resized_past_the_budget_without_a_wait() {
+    let budget = Budget::new(100);
+    let mut held = budget.reserve(60).await;
+    held.resize(150);
+    assert_eq!((held.bytes(), budget.used()), (150, 150));
+    let mut next = Box::pin(budget.reserve(50));
+    assert!(next.as_mut().now_or_never().is_none());
+    held.resize(40);
+    assert_eq!(next.now_or_never().map(|r| r.bytes()), Some(50));
+    drop(held);
     assert_eq!(budget.used(), 0);
 }

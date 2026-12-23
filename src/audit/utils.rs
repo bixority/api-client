@@ -1,4 +1,4 @@
-use crate::types::Method;
+use crate::types::{HttpRequest, Method};
 use bytes::Bytes;
 use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderName, HeaderValue, PROXY_AUTHORIZATION};
 
@@ -51,6 +51,15 @@ fn push_quoted(out: &mut String, parts: &[&str]) {
         }
     }
     out.push('\'');
+}
+
+/// The size of what [`request_to_curl_chunks`] makes of a request, without
+/// the escapes in its body (nor what a body that is not UTF-8 grows by).
+pub(super) fn request_size(req: &HttpRequest) -> usize {
+    let headers = req.headers.iter();
+    let headers: usize = headers.map(|(n, v)| n.as_str().len() + v.len() + 8).sum();
+    let body = req.body.as_ref().map_or(0, Bytes::len);
+    req.url.as_str().len() + headers + body + 24
 }
 
 /// Write everything of the curl command that precedes the body (`curl -i -X

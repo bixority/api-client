@@ -110,9 +110,62 @@ async fn peak_of(client: &APIClient) -> usize {
     ALLOC.peak_usage().saturating_sub(base)
 }
 
+/// Never ends a write, so whatever a record holds stays held.
+struct Stuck;
+
+impl Auditor for Stuck {
+    fn write_audit_data(
+        &self,
+        _path: &str,
+        _data: &[u8],
+    ) -> BoxFuture<'static, Result<(), APIClientError>> {
+        unreachable!("the pieces are not joined")
+    }
+
+    fn write_audit_chunks(
+        &self,
+        _path: &str,
+        chunks: Vec<Bytes>,
+    ) -> BoxFuture<'static, Result<(), APIClientError>> {
+        async move {
+            std::future::pending::<()>().await;
+            drop(chunks);
+            Ok(())
+        }
+        .boxed()
+    }
+}
+
+/// The record of a body that is not UTF-8 is a copy of it, up to three times
+/// as large. Uploads whose records wait for room must not have made it yet.
+async fn waiting_uploads_hold_no_copy(url: &str) {
+    const UPLOADS: usize = 8;
+    let client = APIClient::new(url)
+        .with_auditor(Arc::new(Stuck))
+        .audit_pending_bytes(MIB as u64)
+        .build()
+        .expect("client");
+    let body = Bytes::from(vec![0xffu8; MIB]);
+    let base = ALLOC.current_usage();
+    ALLOC.reset_peak_usage();
+    let uploads = (0..UPLOADS).map(|_| {
+        let call = client.post("/up").body(body.clone());
+        call.audit(AuditConfig::new("heap")).send()
+    });
+    let all = futures::future::join_all(uploads);
+    let stuck = tokio::time::timeout(std::time::Duration::from_millis(300), all)
+        .await
+        .is_err();
+    assert!(stuck, "nothing waited for room");
+    let peak = ALLOC.peak_usage().saturating_sub(base);
+    // One record is being written, the others wait.
+    assert!(peak < 8 * MIB, "waiting uploads: heap peak {peak} bytes");
+}
+
 #[tokio::test]
 async fn the_audit_path_does_not_hold_a_large_body() {
     let url = serve().await;
+    waiting_uploads_hold_no_copy(&url).await;
 
     // A streaming auditor: at most the audit budget (4 MiB here, the body is
     // over the limit from its first byte) and a few chunks in flight; not the
