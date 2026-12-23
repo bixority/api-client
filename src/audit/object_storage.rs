@@ -4,7 +4,7 @@ use bytes::Bytes;
 use futures::future::BoxFuture;
 use futures::stream::BoxStream;
 use futures::{FutureExt, TryStreamExt};
-use object_storage_client::ObjectStorageClient;
+use object_storage_client::{Client, Codec, Plain};
 
 /// A smaller record is joined and stored in one piece. The stream upload would
 /// copy its pieces as well, but into a block of this size.
@@ -12,22 +12,26 @@ const JOIN_BELOW: usize = 64 * 1024;
 
 /// Auditor that writes audit data to object storage.
 ///
+/// `client` decides how the records are stored: an `ObjectStorageClient` as
+/// they are, an `EncryptedObjectStorageClient` (feature `encryption` of
+/// `object-storage-client`) sealed.
+///
 /// The client of `object-storage-client` repeats a write that fails, for a few
 /// seconds in all. After that the record is lost and a warning is logged.
 #[derive(Clone)]
-pub struct ObjectStorageAuditor {
-    client: ObjectStorageClient,
+pub struct ObjectStorageAuditor<C: Codec = Plain> {
+    client: Client<C>,
 }
 
-impl ObjectStorageAuditor {
+impl<C: Codec> ObjectStorageAuditor<C> {
     /// Create a new `ObjectStorageAuditor`.
     #[must_use]
-    pub const fn new(client: ObjectStorageClient) -> Self {
+    pub const fn new(client: Client<C>) -> Self {
         Self { client }
     }
 }
 
-impl Auditor for ObjectStorageAuditor {
+impl<C: Codec> Auditor for ObjectStorageAuditor<C> {
     fn write_audit_chunks<'a>(
         &'a self,
         path: &'a str,

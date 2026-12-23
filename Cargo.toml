@@ -28,6 +28,8 @@ url = "2.5"
 uuid = { version = "1.29", features = ["v4"], optional = true }
 
 [dev-dependencies]
+# `encryption`: one test stores records through an encrypting client.
+object-storage-client = { version = "0.5.4", registry = "bixority-codeberg", default-features = false, features = ["encryption"] }
 # Without `ring`: the TLS stack here is aws-lc-rs.
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "crypto"] }
 rustls = "0.23"

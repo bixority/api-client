@@ -118,3 +118,27 @@ async fn every_name_and_uri_gives_a_key_the_store_takes() {
         }
     }
 }
+
+/// Records go through whatever client the auditor holds, so an encrypting one
+/// leaves nothing readable in the store.
+#[tokio::test]
+async fn an_encrypted_client_stores_sealed_records() {
+    use object_storage_client::EncryptedObjectStorageClient;
+    use object_storage_client::encryption::{EncryptionConfig, Keyring, new_keyring};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let url = format!("file://{}/a.txt", dir.path().display());
+    let keyring = new_keyring("t", chrono::NaiveDate::default()).expect("keyring");
+    let keys = Keyring::parse(&keyring).expect("keys");
+    let store = EncryptedObjectStorageClient::new(EncryptionConfig::new(Arc::new(keys)));
+    let auditor = ObjectStorageAuditor::new(store.clone());
+    let pieces = ["secret ", "record"].map(Bytes::from).to_vec();
+    auditor
+        .write_audit_chunks(&url, pieces)
+        .await
+        .expect("write");
+
+    let raw = std::fs::read(dir.path().join("a.txt")).expect("file");
+    assert!(!raw.windows(6).any(|w| w == b"secret" || w == b"record"));
+    assert_eq!(store.get(&url).await.expect("get"), "secret record");
+}
