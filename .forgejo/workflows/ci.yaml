@@ -35,7 +35,8 @@ jobs:
     runs-on: codeberg-medium
     strategy:
       matrix:
-        rust: [ stable, beta, nightly ]
+        # "1.100" is the `rust-version` of Cargo.toml.
+        rust: [ "1.100", stable, beta, nightly ]
     container:
       image: docker.io/library/rust:trixie
     steps:
@@ -50,14 +51,8 @@ jobs:
           rustup toolchain install "${{ matrix.rust }}" --profile minimal
           rustup default "${{ matrix.rust }}"
           rustc --version
-      - name: Run tests
-        run: cargo test
-      - name: Run tests with audit-core
-        run: cargo test --features audit-core --lib
-      - name: Run tests with audit
-        run: cargo test --features audit --lib
-      - name: Check without default features
-        run: cargo check --no-default-features
+      - name: Run unit tests
+        run: scripts/ci.sh unit
 
   lint:
     name: Lint
@@ -73,12 +68,8 @@ jobs:
           git checkout -q FETCH_HEAD
       - name: Toolchain
         run: rustup component add rustfmt clippy
-      - name: Check formatting
-        run: cargo fmt --all -- --check
-      - name: Clippy
-        run: cargo clippy --all-targets -- -D warnings -W clippy::pedantic
-      - name: Clippy with audit
-        run: cargo clippy --all-targets --features audit -- -D warnings -W clippy::pedantic
+      - name: Check formatting, lints and docs
+        run: scripts/ci.sh lint
 
   publish-crate-to-codeberg:
     name: Publish Crate to Codeberg

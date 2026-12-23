@@ -17,8 +17,12 @@ jobs:
     strategy:
       matrix:
         # TEMPORARY: macos disabled, no macOS runner available. Re-enable with `macos` here and its include block below.
-        build: [ stable, beta, nightly ]
+        # `msrv` is the `rust-version` of Cargo.toml.
+        build: [ msrv, stable, beta, nightly ]
         include:
+          - build: msrv
+            os: ubuntu-latest
+            rust: "1.100"
           - build: stable
             os: ubuntu-latest
             rust: stable
@@ -39,17 +43,11 @@ jobs:
           toolchain: ${{ matrix.rust }}
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
-      - name: Run tests
-        run: cargo test
-      - name: Run tests with audit-core
-        run: cargo test --features audit-core --lib
-      - name: Run tests with audit
-        run: cargo test --features audit --lib
-      - name: Check without default features
-        run: cargo check --no-default-features
+      - name: Run unit tests
+        run: scripts/ci.sh unit
       - name: Run integration tests
         if: runner.os == 'Linux'
-        run: cargo test --features audit --test integration
+        run: scripts/ci.sh integration
 
   lint:
     name: Lint
@@ -60,12 +58,8 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-      - name: Check formatting
-        run: cargo fmt --all -- --check
-      - name: Clippy
-        run: cargo clippy --all-targets -- -D warnings -W clippy::pedantic
-      - name: Clippy with audit
-        run: cargo clippy --all-targets --features audit -- -D warnings -W clippy::pedantic
+      - name: Check formatting, lints and docs
+        run: scripts/ci.sh lint
 
   publish-crate-to-codeberg:
     name: Publish Crate to Codeberg
