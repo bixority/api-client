@@ -6,6 +6,10 @@ use futures::stream::BoxStream;
 use futures::{FutureExt, TryStreamExt};
 use object_storage_client::ObjectStorageClient;
 
+/// A smaller record is joined and stored in one piece. The stream upload would
+/// copy its pieces as well, but into a block of this size.
+const JOIN_BELOW: usize = 64 * 1024;
+
 /// Auditor that writes audit data to object storage.
 #[derive(Clone)]
 pub struct ObjectStorageAuditor {
@@ -47,8 +51,15 @@ impl Auditor for ObjectStorageAuditor {
         let path = path.to_owned();
         let client = self.client.clone();
         async move {
-            let stream = futures::stream::iter(chunks.into_iter().map(Ok));
-            client.put_stream(&path, stream).await.map_err(failed)
+            let stored = if chunks.iter().map(Bytes::len).sum::<usize>() < JOIN_BELOW {
+                let record = chunks.concat();
+                drop(chunks);
+                client.put(&path, record).await
+            } else {
+                let stream = futures::stream::iter(chunks.into_iter().map(Ok));
+                client.put_stream(&path, stream).await
+            };
+            stored.map_err(failed)
         }
         .boxed()
     }
