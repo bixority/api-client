@@ -66,11 +66,15 @@ async fn both_records_of_a_uri_with_a_query_are_stored() {
         .with_auditor(Arc::new(ObjectStorageAuditor::new(osc)))
         .build()
         .expect("client");
-    let audit = AuditConfig::new("n").with_path(format!("file://{}", dir.path().display()));
-    let call = client.get("/items?page=a/b#top").audit(audit).send();
-    call.await.expect("send").bytes().await.expect("body");
-    client.flush_audit().await;
-    assert_eq!(files(dir.path()), 2);
+    // The root as a URL and as a plain absolute path.
+    let root = dir.path().display();
+    for (path, files_now) in [(format!("file://{root}"), 2), (root.to_string(), 4)] {
+        let audit = AuditConfig::new("n").with_path(path);
+        let call = client.get("/items?page=a/b#top").audit(audit).send();
+        call.await.expect("send").bytes().await.expect("body");
+        client.flush_audit().await;
+        assert_eq!(files(dir.path()), files_now);
+    }
 }
 
 /// The store takes the key of a record whatever its name and its URI hold, and

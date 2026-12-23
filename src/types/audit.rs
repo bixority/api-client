@@ -137,7 +137,10 @@ pub fn key_stem(
     now: DateTime<Utc>,
     id: &str,
 ) -> String {
-    let root = root.map(|r| r.trim_matches('/')).filter(|r| !r.is_empty());
+    // A leading `/` stays: it makes a path on this machine absolute.
+    let root = root
+        .map(|r| r.trim_end_matches('/'))
+        .filter(|r| !r.is_empty());
     let cap = root.map_or(0, str::len) + name.len() + uri.len() + id.len() + 64;
     let mut out = String::with_capacity(cap);
     if let Some(root) = root {

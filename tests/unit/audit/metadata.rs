@@ -18,7 +18,7 @@ const LAYOUTS: &[(&str, &str, Option<&str>, Method, &str)] = &[
         "//a//b/",
         Some("/root/x/"),
         Method::Get,
-        "root/x/2026/01/02/name/a/b/GET_260102_030405_0123456789ab_",
+        "/root/x/2026/01/02/name/a/b/GET_260102_030405_0123456789ab_",
     ),
     // A request to `/` has an empty URI path; that must not leave `//` in the key.
     (

@@ -13,6 +13,8 @@
   auditor and the path.
 - `BackgroundAuditor` and `BackgroundOptions` are gone. The client writes the records in the background itself since
   0.3.0; pass the inner auditor to `with_auditor`, and call `APIClient::flush_audit` before a shutdown.
+- An audit root path that starts with `/` keeps it, so the records of `ObjectStorageAuditor` land in that directory. They
+  landed below the current directory. A key given to another auditor now starts with `/` too.
 - `AuditMetadata`, `HttpRequest` and the module `audit::utils` are no longer public. The functions of that module are
   still in `audit`; the constant `REDACTED` is not.
 

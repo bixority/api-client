@@ -45,9 +45,9 @@ object-storage-client = { version = "0.5", registry = "bixority-codeberg", defau
 ```
 
 With `audit`, `api-client` links only the S3 backend of `object-storage-client` (no CLI, encryption, GCS, Azure or HTTP
-backends), so the audit path must be an `s3://` or a `file://` URL. For AWS profiles that use SSO or
-`credential_process`, enable `audit-aws-profile` instead. If your own code needs other backends, enable them on your own
-`object-storage-client` dependency; Cargo unifies the features.
+backends), so the audit path must be an `s3://` or a `file://` URL, or the absolute path of a directory. For AWS
+profiles that use SSO or `credential_process`, enable `audit-aws-profile` instead. If your own code needs other
+backends, enable them on your own `object-storage-client` dependency; Cargo unifies the features.
 
 ### Cargo features
 
