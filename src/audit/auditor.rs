@@ -2,7 +2,7 @@ use crate::types::APIClientError;
 use bytes::Bytes;
 use futures::future::BoxFuture;
 use futures::stream::BoxStream;
-use futures::{FutureExt, StreamExt};
+use futures::{FutureExt, TryStreamExt};
 
 /// Where audit records go.
 ///
@@ -86,21 +86,11 @@ pub trait Auditor: Send + Sync {
         body: BoxStream<'static, Result<Bytes, std::io::Error>>,
     ) -> BoxFuture<'a, Result<(), APIClientError>> {
         let path = path.to_owned();
-        async move { collect_and_write(self, &path, body).await }.boxed()
+        async move {
+            // Stops at the first piece that fails: nothing is stored then.
+            let chunks = body.err_into::<APIClientError>().try_collect().await?;
+            self.write_audit_chunks(&path, chunks).await
+        }
+        .boxed()
     }
-}
-
-/// Collect the pieces of `body` and store them at `path` with
-/// [`Auditor::write_audit_chunks`]. Stops with the error of the first piece
-/// that fails, so nothing is stored for a body that did not end normally.
-pub(super) async fn collect_and_write<A: Auditor + ?Sized>(
-    auditor: &A,
-    path: &str,
-    mut body: BoxStream<'static, Result<Bytes, std::io::Error>>,
-) -> Result<(), APIClientError> {
-    let mut chunks = Vec::new();
-    while let Some(piece) = body.next().await {
-        chunks.push(piece?);
-    }
-    auditor.write_audit_chunks(path, chunks).await
 }
