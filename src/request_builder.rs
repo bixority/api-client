@@ -5,7 +5,7 @@ use crate::types::AuditConfig;
 use crate::types::{HttpRequest, header_pair};
 use crate::{APIClient, APIClientError, Headers, HttpResponse, Method};
 use bytes::Bytes;
-use reqwest::header::{HeaderMap, HeaderValue, InvalidHeaderValue};
+use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderValue, InvalidHeaderValue};
 use serde::Serialize;
 use std::borrow::Cow;
 use std::time::Duration;
@@ -131,16 +131,16 @@ impl<'a> RequestBuilder<'a> {
         self
     }
 
-    /// Send `value` serialized as JSON, with `Content-Type: application/json`.
+    /// Send `value` serialized as JSON, with `Content-Type: application/json`
+    /// unless the request has another one.
     /// A serialization error makes [`Self::send`] fail with [`APIClientError::Json`].
     pub fn json<T: Serialize + ?Sized>(mut self, value: &T) -> Self {
         match serde_json::to_vec(value) {
             Ok(body) => {
                 self.body = Some(Bytes::from(body));
-                self.headers.insert(
-                    reqwest::header::CONTENT_TYPE,
-                    HeaderValue::from_static("application/json"),
-                );
+                self.headers
+                    .entry(CONTENT_TYPE)
+                    .or_insert(HeaderValue::from_static("application/json"));
             }
             Err(e) => self.fail(APIClientError::Json(e)),
         }

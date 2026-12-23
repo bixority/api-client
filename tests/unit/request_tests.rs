@@ -129,6 +129,23 @@ async fn json_sets_body_and_content_type() -> TestResult {
 }
 
 #[tokio::test]
+async fn json_keeps_a_content_type_set_before_or_after_it() -> TestResult {
+    let server = serve(|_, _| ok("ok")).await;
+    let client = APIClient::new(&server.url).build()?;
+    let (name, value) = ("content-type", "application/fhir+json");
+    client.post("/").header(name, value).json(&1).send().await?;
+    client.post("/").json(&1).header(name, value).send().await?;
+    for i in 0..2 {
+        let request = server.request(i).to_ascii_lowercase();
+        assert!(
+            request.contains("content-type: application/fhir+json\r\n"),
+            "{i}: {request}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn json_serialization_error_surfaces_at_send() -> TestResult {
     let client = APIClient::new("http://127.0.0.1:1").build()?;
     let mut map = std::collections::HashMap::new();
