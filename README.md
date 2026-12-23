@@ -32,7 +32,7 @@ and add the crate to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-api-client = { version = "0.5", registry = "bixority-codeberg" }
+api-client = { version = "0.6", registry = "bixority-codeberg" }
 ```
 
 For the audit log in S3/Garage object storage, enable the `audit` feature. `object-storage-client` must have the version
@@ -40,7 +40,7 @@ For the audit log in S3/Garage object storage, enable the `audit` feature. `obje
 
 ```toml
 [dependencies]
-api-client = { version = "0.5", registry = "bixority-codeberg", features = ["audit"] }
+api-client = { version = "0.6", registry = "bixority-codeberg", features = ["audit"] }
 object-storage-client = { version = "0.5", registry = "bixority-codeberg", default-features = false, features = ["s3"] }
 ```
 

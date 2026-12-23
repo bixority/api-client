@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+### Breaking changes
+
+- `APIClient::request`, `APIClient::request_json` (deprecated since 0.2.0) and `AuditConfig::path` (since 0.3.0) are
+  gone: use `APIClient::req` and the request builder, and `AuditConfig::with_path`.
+- `HttpResponse::header` and `Headers::get` borrow: they return `Option<&str>`, not `Option<String>`.
+- `HttpResponse::bytes_stream` returns the stream, not a `Result` that was always `Ok`.
+- `Auditor` has one method to write a record, `write_audit_chunks`, and it is required. `write_audit_data` and
+  `write_audit_owned` are gone: `chunks.concat()` gives the record in one piece. The futures of the trait may borrow the
+  auditor and the path.
+- `BackgroundAuditor` and `BackgroundOptions` are gone. The client writes the records in the background itself since
+  0.3.0; pass the inner auditor to `with_auditor`, and call `APIClient::flush_audit` before a shutdown.
+- `AuditMetadata`, `HttpRequest` and the module `audit::utils` are no longer public. The functions of that module are
+  still in `audit`; the constant `REDACTED` is not.
+
+### Added
+
+- `ObjectStorageAuditor` takes any client of `object-storage-client`, so an `EncryptedObjectStorageClient` stores the
+  audit log encrypted.
+
 ### Fixed
 
 - A call that fails without a response returns at once. It waited until its `response_error` record was stored, and a
@@ -19,7 +38,6 @@
   limit of 0 counts as 1; no request was ever sent with it.
 - A header of `Headers` with an invalid name or value, such as a token with a line break, makes the request fail with
   `InvalidHeader`. It was left out, and the request was sent without it.
-- `request_json` reports a value it cannot serialize as `APIClientError::Json`, not as `UnsupportedMethod`.
 - `json` keeps a `Content-Type` that was set before it.
 
 ### Changed
