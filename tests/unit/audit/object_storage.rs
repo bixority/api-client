@@ -41,3 +41,15 @@ fn only_a_backend_that_streams_is_said_to_stream_bodies() {
     assert!(!auditor.streams_bodies("http://host/key.txt"));
     assert!(!auditor.streams_bodies("HTTPS://host/key.txt"));
 }
+
+/// The store's error reaches whoever wrote: the layer, or a `BackgroundAuditor`.
+#[tokio::test]
+async fn a_write_the_store_refuses_is_an_error() {
+    let auditor = ObjectStorageAuditor::new(object_storage_client::ObjectStorageClient::new());
+    let path = "nosuch://bucket/key.txt";
+    assert!(auditor.write_audit_data(path, b"data").await.is_err());
+    let chunks = vec![bytes::Bytes::from_static(b"data")];
+    assert!(auditor.write_audit_chunks(path, chunks).await.is_err());
+    let body = Box::pin(futures::stream::iter([Ok(bytes::Bytes::from_static(b"d"))]));
+    assert!(auditor.write_audit_stream(path, body).await.is_err());
+}

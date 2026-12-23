@@ -11,7 +11,7 @@ use bytes::Bytes;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{Semaphore, SemaphorePermit};
-use tracing::debug;
+use tracing::{debug, warn};
 
 /// What a call that is stored needs.
 pub struct Store {
@@ -49,12 +49,25 @@ impl Store {
     }
 
     /// Write one record under `path`, holding a write slot while it is
-    /// written; returns how long the write itself took.
-    pub(super) async fn write(&self, path: &str, chunks: Vec<Bytes>) -> Duration {
+    /// written; returns how long the write itself took, and `outcome`, or
+    /// `failed`. A failed write is logged; nothing else can be done about it.
+    pub(super) async fn write<'a>(
+        &self,
+        path: &str,
+        chunks: Vec<Bytes>,
+        outcome: &'a str,
+    ) -> (Duration, &'a str) {
         let _slot = write_slot(self.layer.writes.as_ref()).await;
         let started = Instant::now();
-        let _ = self.auditor().write_audit_chunks(path, chunks).await;
-        started.elapsed()
+        let result = self.auditor().write_audit_chunks(path, chunks).await;
+        let took = started.elapsed();
+        match result {
+            Ok(()) => (took, outcome),
+            Err(e) => {
+                warn!("Failed to write audit data to {path}: {e}");
+                (took, "failed")
+            }
+        }
     }
 }
 
@@ -98,11 +111,11 @@ pub async fn record_request(
     let guard = layer.tracker.start();
     tokio::spawn(async move {
         let _guard = guard;
-        let took = store.write(&path, chunks).await;
+        let (took, outcome) = store.write(&path, chunks, "stored").await;
         drop(held);
         debug!(
             path = path.as_str(),
-            outcome = "stored",
+            outcome,
             request_bytes = bytes,
             request_record_ms = ms(took),
             "audit"

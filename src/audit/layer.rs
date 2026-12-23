@@ -226,7 +226,8 @@ impl AuditLayer {
         tokio::spawn(async move {
             let _guard = guard;
             turn.wait().await;
-            let took = store.write(&path, vec![Bytes::from(record)]).await;
+            let record = vec![Bytes::from(record)];
+            let (took, outcome) = store.write(&path, record, outcome).await;
             debug!(
                 path = path.as_str(),
                 outcome,

@@ -285,3 +285,76 @@ async fn a_response_is_stored_as_received() {
         );
     }
 }
+
+/// An auditor whose every write of a response body fails; it keeps the other
+/// records.
+struct Failing {
+    records: std::sync::Mutex<Vec<(String, String)>>,
+    /// Take the stream to its end before failing.
+    take: bool,
+}
+
+impl crate::audit::Auditor for Failing {
+    fn write_audit_data(
+        &self,
+        path: &str,
+        data: &[u8],
+    ) -> futures::future::BoxFuture<'static, Result<(), crate::APIClientError>> {
+        let failed = path.ends_with("_response.txt");
+        if !failed {
+            let record = (path.to_owned(), String::from_utf8_lossy(data).into_owned());
+            self.records.lock().expect("lock").push(record);
+        }
+        Box::pin(async move {
+            if failed {
+                return Err(std::io::Error::other("the store is full").into());
+            }
+            Ok(())
+        })
+    }
+
+    fn streams_bodies(&self, _path: &str) -> bool {
+        true
+    }
+
+    fn write_audit_stream<'a>(
+        &'a self,
+        _path: &str,
+        mut body: futures::stream::BoxStream<'static, Result<bytes::Bytes, std::io::Error>>,
+    ) -> futures::future::BoxFuture<'a, Result<(), crate::APIClientError>> {
+        Box::pin(async move {
+            while self.take && body.next().await.is_some() {}
+            Err(std::io::Error::other("the store is full").into())
+        })
+    }
+}
+
+/// The caller reads the whole body, but the auditor fails to store it: the
+/// record says so, and not that the body was incomplete.
+#[tokio::test]
+async fn a_streamed_body_the_auditor_fails_to_store_is_not_recorded_as_incomplete() {
+    for take in [false, true] {
+        let url = raw_server(|s| send_pieces(s, 20, 1024, Duration::from_millis(1), true)).await;
+        let auditor = Arc::new(Failing {
+            records: std::sync::Mutex::default(),
+            take,
+        });
+        let client = APIClient::new(&url)
+            .with_auditor(auditor.clone())
+            .audit_body_limit(100)
+            .built();
+        let (got, _) = call(&client, AuditConfig::new("t")).await;
+        assert_eq!(got, 20 * 1024);
+        settle(&client).await;
+        let records = auditor.records.lock().expect("lock").clone();
+        let partial = records
+            .iter()
+            .find(|(path, _)| path.ends_with("_response_partial.txt"))
+            .unwrap_or_else(|| panic!("no record of the response (take: {take})"));
+        assert!(
+            partial.1.contains("[body not stored: the auditor failed"),
+            "{}",
+            partial.1
+        );
+    }
+}

@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::Notify;
-use tracing::{debug, warn};
+use tracing::warn;
 
 /// Limits of a [`BackgroundAuditor`].
 #[derive(Clone, Copy, Debug)]
@@ -254,7 +254,7 @@ async fn writer(shared: Arc<Shared>) {
                 .catch_unwind();
         match tokio::time::timeout(shared.options.write_timeout, write).await {
             Ok(Ok(Ok(()))) => {}
-            Ok(Ok(Err(e))) => debug!("audit write to {path} failed: {e}"),
+            Ok(Ok(Err(e))) => warn!("audit write to {path} failed: {e}"),
             Ok(Err(_)) => warn!("audit write to {path} panicked"),
             Err(_) => {
                 shared.timed_out.fetch_add(1, Ordering::Relaxed);

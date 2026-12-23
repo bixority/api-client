@@ -34,9 +34,14 @@ pub struct Target {
 impl Target {
     /// Write a record once the attempts before this one have written theirs:
     /// they share their keys, and the last attempt must be the last to write.
-    async fn write(&self, path: &str, chunks: Vec<Bytes>) -> Duration {
+    async fn write<'a>(
+        &self,
+        path: &str,
+        chunks: Vec<Bytes>,
+        outcome: &'a str,
+    ) -> (Duration, &'a str) {
         self.turn.wait().await;
-        self.store.write(path, chunks).await
+        self.store.write(path, chunks, outcome).await
     }
 }
 
@@ -125,10 +130,10 @@ impl BodyTask {
         let head = self.head(target);
         let head_room = target.store.layer.pending.try_reserve(head.len() as u64);
         chunks.insert(0, head);
-        let took = target.write(&target.response, chunks).await;
+        let (took, outcome) = target.write(&target.response, chunks, "stored").await;
         drop(head_room);
         drop(room);
-        self.event("stored", seen, span, Some(took));
+        self.event(outcome, seen, span, Some(took));
     }
 
     /// The body ended over the limit, and the auditor does not stream: it was
@@ -162,7 +167,7 @@ impl BodyTask {
     }
 
     /// Store a `response_partial` record with `note`, or log it.
-    async fn partial(&self, note: &str, outcome: &str, seen: u64, span: &Span) {
+    pub(super) async fn partial(&self, note: &str, outcome: &str, seen: u64, span: &Span) {
         let Sink::Store(target) = &self.sink else {
             debug!("{} response: {} {note}", self.prefix(), self.status);
             return;
@@ -173,7 +178,9 @@ impl BodyTask {
             .meta
             .path(target.method, "response_partial");
         let record = head_record(target.version, self.status, &target.headers, note);
-        let took = target.write(&path, vec![Bytes::from(record)]).await;
+        let (took, outcome) = target
+            .write(&path, vec![Bytes::from(record)], outcome)
+            .await;
         self.event(outcome, seen, span, Some(took));
     }
 

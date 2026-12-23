@@ -160,3 +160,51 @@ async fn the_retry_log_shows_the_path_without_the_query() {
     assert!(log.contains("/base/items"), "{log}");
     assert!(!log.contains("secret"), "{log}");
 }
+
+#[tokio::test]
+async fn a_write_the_auditor_fails_is_reported_as_failed() {
+    struct Failing;
+    impl crate::audit::Auditor for Failing {
+        fn write_audit_data(
+            &self,
+            _path: &str,
+            _data: &[u8],
+        ) -> futures::future::BoxFuture<'static, Result<(), crate::APIClientError>> {
+            Box::pin(async { Err(std::io::Error::other("the store is full").into()) })
+        }
+    }
+
+    let (events, _guards) = capture::start().await;
+    let server = serve(|_, _| ok("hello")).await;
+    let client = APIClient::new(&server.url)
+        .with_auditor(Arc::new(Failing))
+        .built();
+    call(&client, AuditConfig::new("t")).await;
+    settle(&client).await;
+
+    let log = events.0.lock().expect("lock").join("\n");
+    assert!(!log.contains("outcome=\"stored\""), "{log}");
+    assert_eq!(log.matches("outcome=\"failed\"").count(), 2, "{log}");
+    assert_eq!(log.matches("the store is full").count(), 2, "{log}");
+}
+
+/// The shipped auditor says when the store refused a record.
+#[cfg(feature = "audit")]
+#[tokio::test]
+async fn a_write_the_object_store_refuses_is_reported_as_failed() {
+    use object_storage_client::ObjectStorageClient;
+
+    let (events, _guards) = capture::start().await;
+    let server = serve(|_, _| ok("hello")).await;
+    let auditor = crate::audit::ObjectStorageAuditor::new(ObjectStorageClient::new());
+    let client = APIClient::new(&server.url)
+        .with_auditor(Arc::new(auditor))
+        .built();
+    let cfg = AuditConfig::new("t").with_path("nosuch://bucket");
+    call(&client, cfg).await;
+    settle(&client).await;
+
+    let log = events.0.lock().expect("lock").join("\n");
+    assert!(!log.contains("outcome=\"stored\""), "{log}");
+    assert_eq!(log.matches("outcome=\"failed\"").count(), 2, "{log}");
+}

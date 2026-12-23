@@ -9,6 +9,9 @@ use futures::{FutureExt, StreamExt};
 /// The audit layer calls [`Self::write_audit_chunks`] for every record, so that
 /// is the method to override to store pieces without joining them. The other
 /// two are what its default falls back to.
+///
+/// An error is logged as a warning by the audit layer; it never fails the
+/// request.
 pub trait Auditor: Send + Sync {
     fn write_audit_data(
         &self,

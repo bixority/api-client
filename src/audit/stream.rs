@@ -6,16 +6,18 @@ use super::msg::{Piece, Span};
 use super::task::{BodyTask, Target};
 use bytes::Bytes;
 use futures::StreamExt;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 use tokio::sync::mpsc::UnboundedReceiver;
+use tracing::warn;
 
 /// What the writer's stream learns on the way.
 #[derive(Default)]
 struct Tail {
-    /// The end marker arrived.
-    ended: AtomicBool,
+    /// Whether the body ended normally: `false` when the channel closed without
+    /// the end marker, not set when the writer stopped before either.
+    ended: OnceLock<bool>,
     /// Bytes taken off the channel.
     taken: AtomicU64,
 }
@@ -77,14 +79,18 @@ impl BodyTask {
                     Some((Ok(bytes), Some((rx, tail))))
                 }
                 Some(Piece::End) => {
-                    tail.ended.store(true, Ordering::SeqCst);
+                    let _ = tail.ended.set(true);
                     None
                 }
-                None => Some((Err(std::io::Error::other("response body abandoned")), None)),
+                None => {
+                    let _ = tail.ended.set(false);
+                    let abandoned = std::io::Error::other("response body abandoned");
+                    Some((Err(abandoned), None))
+                }
             }
         });
         let started = Instant::now();
-        let _ = target
+        let written = target
             .store
             .auditor()
             .write_audit_stream(&target.response, head.chain(prefix).chain(rest).boxed())
@@ -92,10 +98,21 @@ impl BodyTask {
         let took = started.elapsed();
         span.end();
         let seen = head_bytes + tail.taken.load(Ordering::Relaxed);
-        if tail.ended.load(Ordering::SeqCst) {
-            self.event("stored (streamed)", seen, &span, Some(took));
-        } else {
-            self.unended(seen, &span).await;
+        match (tail.ended.get(), written) {
+            (Some(true), Ok(())) => self.event("stored (streamed)", seen, &span, Some(took)),
+            (Some(false), _) => self.unended(seen, &span).await,
+            // The writer failed, or stopped before the end of the body: how
+            // the body ended for the caller is not known here.
+            (_, written) => {
+                let path = &target.response;
+                match written {
+                    Ok(()) => warn!("The auditor gave up the audit data of {path}"),
+                    Err(e) => warn!("Failed to write audit data to {path}: {e}"),
+                }
+                let note = format!("[body not stored: the auditor failed after {seen} bytes]");
+                self.partial(&note, "partial: auditor failed", seen, &span)
+                    .await;
+            }
         }
     }
 }

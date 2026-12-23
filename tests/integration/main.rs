@@ -3,8 +3,8 @@
 //! The S3 tests share one Garage container while they run; the Azure test
 //! starts its own Azurite container. A test sends a request to a local mock
 //! server and reads the audit records back from the store. They need a
-//! container runtime (`DOCKER_HOST`). `ObjectStorageAuditor` swallows store
-//! errors, so only reading back proves a record was written.
+//! container runtime (`DOCKER_HOST`). The layer only logs a failed write, so
+//! only reading back proves a record was written.
 
 #![allow(deprecated)]
 #![allow(clippy::significant_drop_tightening)]
