@@ -1,7 +1,7 @@
 //! How a response is rendered into audit records and the log.
 
 use super::utils::{REDACTED, is_credential, pretty_body};
-use reqwest::header::{HeaderMap, SET_COOKIE};
+use reqwest::header::{HeaderName, HeaderValue, SET_COOKIE};
 use std::fmt;
 
 /// The most a body is parsed and pretty-printed for the log.
@@ -18,32 +18,15 @@ pub fn log_body(body: &[u8]) -> std::borrow::Cow<'_, str> {
     }
 }
 
-/// The response head as a record: the status line, the headers (a credential
-/// header and every `set-cookie` value as [`REDACTED`]), a blank line and
-/// `tail`.
-pub fn head_record(
-    version: reqwest::Version,
-    status: reqwest::StatusCode,
-    headers: &HeaderMap,
-    tail: &str,
-) -> String {
-    let mut out = head_block(version, status, headers);
-    out.push_str(tail);
-    out.push('\n');
-    out
-}
-
-/// The status line and the headers, then a blank line: the start of every
-/// response record. Credentials and cookies are redacted as in
-/// [`head_record`].
-pub fn head_block(
-    version: reqwest::Version,
-    status: reqwest::StatusCode,
-    headers: &HeaderMap,
-) -> String {
+/// The response head as every response record starts with it: the status line,
+/// the headers (a credential header and every `set-cookie` value as
+/// [`REDACTED`]) and a blank line.
+pub fn head_block(resp: &reqwest::Response) -> String {
     use std::fmt::Write as _;
-    let mut out = String::with_capacity(64 + headers.len() * 48);
-    let _ = writeln!(out, "{version:?} {status}");
+    let headers = resp.headers();
+    let size = |(name, value): (&HeaderName, &HeaderValue)| name.as_str().len() + value.len() + 3;
+    let mut out = String::with_capacity(64 + headers.iter().map(size).sum::<usize>());
+    let _ = writeln!(out, "{:?} {}", resp.version(), resp.status());
     for (name, value) in headers {
         out.push_str(name.as_str());
         out.push_str(": ");

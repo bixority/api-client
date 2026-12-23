@@ -5,12 +5,14 @@ use super::Auditor;
 use super::body::{Plan, tee};
 use super::budget::Budget;
 use super::msg::{Outcome, Span};
+use super::record::head_block;
 use super::store::RequestAudit;
-use super::task::{BodyTask, Sink, Target};
+use super::task::{Sink, Target};
 use super::tracker::Tracker;
 use crate::cookies::CookieJar;
 use crate::transport::{Sent, Transport};
 use crate::types::{APIClientError, HttpRequest, Method};
+use bytes::Bytes;
 use futures::FutureExt;
 use reqwest::ResponseBuilderExt;
 use reqwest::header::COOKIE;
@@ -162,8 +164,7 @@ impl AuditLayer {
                 turn: store.order.turn(),
                 store: store.clone(),
                 response,
-                version,
-                headers: resp.headers().clone(),
+                head: Bytes::from(head_block(&resp)),
             })
         } else {
             if let Some(n) = over {
@@ -173,12 +174,11 @@ impl AuditLayer {
                 );
                 return Ok((resp, Some("head_only")));
             }
-            Sink::Log(audit.clone())
+            Sink::Log(audit.clone(), status)
         };
-        let task = BodyTask { sink, status };
         if empty {
             // Not left to the caller, who may never read it.
-            self.spawn(task.run(Outcome::Ended {
+            self.spawn(sink.run(Outcome::Ended {
                 prefix: Vec::new(),
                 room: None,
                 seen: 0,
@@ -222,7 +222,7 @@ impl AuditLayer {
                 seen: 0,
                 span: Span::default(),
             });
-            task.run(outcome).await;
+            sink.run(outcome).await;
         });
         Ok((http_resp.into(), Some("collect")))
     }
