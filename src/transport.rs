@@ -1,65 +1,66 @@
 //! The HTTP call itself, with the audit in front when the request is audited.
 
 use crate::types::{APIClientError, HttpRequest};
+use futures::TryFutureExt;
+use std::time::Duration;
 
 #[cfg(feature = "audit-core")]
 use crate::audit::AuditLayer;
 #[cfg(feature = "audit-core")]
+use futures::future::Either;
+#[cfg(feature = "audit-core")]
 use std::sync::Arc;
 
-/// What the transport returns: the response, and what the audit learned.
+/// What the transport returns: the response, and what the audit learned until
+/// then, for the `call` event. The rest (the body, the records) is reported by
+/// the audit tasks, in their own DEBUG events.
 pub struct Sent {
     pub(crate) resp: reqwest::Response,
-    /// Timings and sizes filled by the audit, for the per-call event; `None`
-    /// when the call was not audited.
-    pub(crate) audit: Option<AuditTimings>,
+    /// From sending the request to the response head, without the wait for
+    /// audit memory before it; `None`, like the rest, when it is not audited.
+    pub(crate) head: Option<Duration>,
+    /// The size of the request record.
+    pub(crate) request_bytes: Option<u64>,
+    /// What happens to the response body: `collect` (a task of its own stores
+    /// or logs it once the caller has read it) or `head_only` (it is over the
+    /// limit, and only logged). `None` when it is muted.
+    pub(crate) body: Option<&'static str>,
 }
 
 /// Sends requests: the HTTP client and, with `audit-core`, the audit state.
 pub struct Transport {
-    http: reqwest::Client,
+    pub(crate) http: reqwest::Client,
     #[cfg(feature = "audit-core")]
     pub(crate) audit: Arc<AuditLayer>,
 }
 
 impl Transport {
-    #[cfg(feature = "audit-core")]
-    pub(crate) const fn new(http: reqwest::Client, audit: Arc<AuditLayer>) -> Self {
-        Self { http, audit }
-    }
-
-    #[cfg(not(feature = "audit-core"))]
-    pub(crate) const fn new(http: reqwest::Client) -> Self {
-        Self { http }
-    }
-
     /// Send `req`, audited when it carries audit data. The audited call is
     /// boxed: it is large, and one that is not audited must not carry it.
     pub(crate) fn send(
         &self,
         #[cfg_attr(not(feature = "audit-core"), allow(unused_mut))] mut req: HttpRequest,
-    ) -> impl std::future::Future<Output = Result<Sent, APIClientError>> + Send + '_ {
-        use futures::FutureExt;
+    ) -> impl Future<Output = Result<Sent, APIClientError>> + Send + '_ {
         #[cfg(feature = "audit-core")]
         if let Some(audit) = req.audit.take() {
-            return futures::future::Either::Left(Box::pin(self.audit.send(self, req, audit)));
+            return Either::Left(Box::pin(self.audit.send(self, req, audit)));
         }
-        let f = self
-            .send_http(req)
-            .map(|r| r.map(|resp| Sent { resp, audit: None }));
+        let sent = self.send_http(req).map_ok(|resp| Sent {
+            resp,
+            head: None,
+            request_bytes: None,
+            body: None,
+        });
         #[cfg(feature = "audit-core")]
-        return futures::future::Either::Right(f);
-        #[cfg(not(feature = "audit-core"))]
-        f
+        let sent = Either::Right(sent);
+        sent
     }
 
     /// Send `req` as it is: no audit.
     pub(crate) fn send_http(
         &self,
         req: HttpRequest,
-    ) -> impl std::future::Future<Output = Result<reqwest::Response, APIClientError>> + Send + 'static
-    {
-        use futures::TryFutureExt;
+    ) -> impl Future<Output = Result<reqwest::Response, APIClientError>> + Send + 'static {
         let mut r = self
             .http
             .request(req.method.into_reqwest(), req.url)
@@ -75,38 +76,4 @@ impl Transport {
 
         r.send().map_err(APIClientError::from)
     }
-}
-
-/// How the response body of an audited call was audited.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[cfg_attr(not(feature = "audit-core"), allow(dead_code))]
-pub enum BodyAudit {
-    /// The body goes to a task of its own, which stores (or logs) it, or a
-    /// `response_partial` record, once the caller has read it.
-    Collect,
-    /// Only the head is logged: the length is known to be over the limit.
-    HeadOnly,
-}
-
-impl BodyAudit {
-    #[cfg_attr(not(feature = "audit-core"), allow(dead_code))]
-    pub(crate) const fn as_str(self) -> &'static str {
-        match self {
-            Self::Collect => "collect",
-            Self::HeadOnly => "head_only",
-        }
-    }
-}
-
-/// What the audit knows of one call when `send()` returns. Milliseconds
-/// throughout. The rest (the body, the records) is reported by the audit
-/// tasks, in their own DEBUG events.
-#[derive(Clone, Copy, Debug, Default)]
-#[cfg_attr(not(feature = "audit-core"), allow(dead_code))]
-pub struct AuditTimings {
-    /// From sending the request to the response head.
-    pub(crate) head_ms: u64,
-    pub(crate) request_bytes: u64,
-    /// `None` when the response body is muted.
-    pub(crate) body: Option<BodyAudit>,
 }

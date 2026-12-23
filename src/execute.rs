@@ -1,6 +1,5 @@
 use crate::client::APIClient;
 use crate::retry::parse_retry_after;
-use crate::transport::{BodyAudit, Sent};
 use crate::types::HttpRequest;
 use crate::{APIClientError, HttpResponse};
 use std::time::{Duration, Instant};
@@ -36,14 +35,14 @@ impl APIClient {
         let audit_name = audit.as_ref().and_then(|a| a.name.as_deref());
         #[cfg(not(feature = "audit-core"))]
         let audit_name: Option<&str> = None;
-        let sent = Instant::now();
-        let Sent { resp, audit } = match self.inner.transport.send(req).await {
+        let called = Instant::now();
+        let sent = match self.inner.transport.send(req).await {
             Ok(sent) => sent,
             Err(err) => {
                 debug!(
                     method = %method,
                     permit_wait_ms = permit_wait.as_millis(),
-                    head_ms = sent.elapsed().as_millis(),
+                    head_ms = called.elapsed().as_millis(),
                     audit = audit_name,
                     error = %err.redacted(),
                     "call"
@@ -53,18 +52,18 @@ impl APIClient {
         };
         debug!(
             method = %method,
-            status = resp.status().as_u16(),
-            version = ?resp.version(),
+            status = sent.resp.status().as_u16(),
+            version = ?sent.resp.version(),
             permit_wait_ms = permit_wait.as_millis(),
-            head_ms = audit.map_or_else(|| sent.elapsed().as_millis(), |a| u128::from(a.head_ms)),
+            head_ms = sent.head.unwrap_or_else(|| called.elapsed()).as_millis(),
             audit = audit_name,
-            request_bytes = audit.map(|a| a.request_bytes),
-            body = audit.and_then(|a| a.body).map(BodyAudit::as_str),
+            request_bytes = sent.request_bytes,
+            body = sent.body,
             "call"
         );
         // Without the flag the permit ends here, at the response head.
         let permit = if hold { permit } else { None };
-        Ok(HttpResponse::from_reqwest(resp, permit))
+        Ok(HttpResponse::from_reqwest(sent.resp, permit))
     }
 
     /// Send `req`, retrying under the client's [`RetryPolicy`](crate::RetryPolicy).

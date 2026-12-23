@@ -1,7 +1,8 @@
 //! The audit settings of [`APIClientBuilder`].
 
-use super::APIClientBuilder;
-use crate::audit::Auditor;
+use super::{APIClientBuilder, limiter};
+use crate::audit::{AuditLayer, Auditor};
+use crate::cookies::CookieJar;
 use std::sync::Arc;
 use tracing::debug;
 
@@ -24,6 +25,28 @@ impl Default for AuditSettings {
             body_limit: 4 * 1024 * 1024,
             pending_bytes: 64 * 1024 * 1024,
         }
+    }
+}
+
+impl AuditSettings {
+    /// The audit layer of a client that sends at most `max_concurrent` requests
+    /// at once.
+    pub(super) fn into_layer(
+        self,
+        cookies: Arc<CookieJar>,
+        max_concurrent: Option<usize>,
+    ) -> AuditLayer {
+        let writes = self
+            .write_limit
+            .unwrap_or_else(|| max_concurrent.map(|n| n.saturating_mul(2)))
+            .map(limiter);
+        AuditLayer::new(
+            cookies,
+            self.auditor,
+            writes,
+            self.body_limit,
+            self.pending_bytes,
+        )
     }
 }
 

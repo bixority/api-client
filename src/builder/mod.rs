@@ -3,8 +3,6 @@ mod audit;
 
 #[cfg(feature = "audit-core")]
 use self::audit::AuditSettings;
-#[cfg(feature = "audit-core")]
-use crate::audit::AuditLayer;
 use crate::cookies::CookieJar;
 use crate::retry::RetryPolicy;
 use crate::transport::Transport;
@@ -304,27 +302,11 @@ impl APIClientBuilder {
             client_builder = client_builder.add_root_certificate(cert.clone());
         }
 
-        let client = client_builder.build()?;
-
-        #[cfg(feature = "audit-core")]
-        let audit_writes = self
-            .audit
-            .write_limit
-            .unwrap_or_else(|| self.max_concurrent.map(|n| n.saturating_mul(2)))
-            .map(limiter);
-        #[cfg(feature = "audit-core")]
-        let transport = Transport::new(
-            client,
-            Arc::new(AuditLayer::new(
-                cookies.clone(),
-                self.audit.auditor,
-                audit_writes,
-                self.audit.body_limit,
-                self.audit.pending_bytes,
-            )),
-        );
-        #[cfg(not(feature = "audit-core"))]
-        let transport = Transport::new(client);
+        let transport = Transport {
+            http: client_builder.build()?,
+            #[cfg(feature = "audit-core")]
+            audit: Arc::new(self.audit.into_layer(cookies.clone(), self.max_concurrent)),
+        };
 
         let inner = Arc::new(ClientInner {
             transport,

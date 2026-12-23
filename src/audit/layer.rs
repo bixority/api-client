@@ -5,11 +5,11 @@ use super::Auditor;
 use super::body::{Plan, tee};
 use super::budget::Budget;
 use super::msg::{Outcome, Span};
-use super::store::{RequestAudit, ms};
+use super::store::RequestAudit;
 use super::task::{BodyTask, Sink, Target};
 use super::tracker::Tracker;
 use crate::cookies::CookieJar;
-use crate::transport::{AuditTimings, BodyAudit, Sent, Transport};
+use crate::transport::{Sent, Transport};
 use crate::types::{APIClientError, HttpRequest, Method};
 use futures::FutureExt;
 use reqwest::ResponseBuilderExt;
@@ -103,7 +103,7 @@ impl AuditLayer {
 
         let called = Instant::now();
         let sent = transport.send_http(req).await;
-        let head_ms = ms(called.elapsed());
+        let head = called.elapsed();
         let resp = match sent {
             Ok(resp) => resp,
             Err(err) => {
@@ -120,14 +120,11 @@ impl AuditLayer {
             }
         };
         let (resp, body) = self.answer(&audit, method, resp)?;
-        let timings = AuditTimings {
-            head_ms,
-            request_bytes,
-            body,
-        };
         Ok(Sent {
             resp,
-            audit: Some(timings),
+            head: Some(head),
+            request_bytes: Some(request_bytes),
+            body,
         })
     }
 
@@ -139,7 +136,7 @@ impl AuditLayer {
         audit: &Arc<RequestAudit>,
         method: Method,
         mut resp: reqwest::Response,
-    ) -> Result<(reqwest::Response, Option<BodyAudit>), APIClientError> {
+    ) -> Result<(reqwest::Response, Option<&'static str>), APIClientError> {
         let (status, version) = (resp.status(), resp.version());
         if !audit.audit_response_body {
             if audit.stored.is_none() {
@@ -174,7 +171,7 @@ impl AuditLayer {
                     "{} response: {status} [body not logged: content-length {n}]",
                     audit.prefix()
                 );
-                return Ok((resp, Some(BodyAudit::HeadOnly)));
+                return Ok((resp, Some("head_only")));
             }
             Sink::Log(audit.clone())
         };
@@ -187,7 +184,7 @@ impl AuditLayer {
                 seen: 0,
                 span: Span::default(),
             }));
-            return Ok((resp, Some(BodyAudit::Collect)));
+            return Ok((resp, Some("collect")));
         }
 
         // The caller's response gets the head as it is, moved out of the one
@@ -227,6 +224,6 @@ impl AuditLayer {
             });
             task.run(outcome).await;
         });
-        Ok((http_resp.into(), Some(BodyAudit::Collect)))
+        Ok((http_resp.into(), Some("collect")))
     }
 }
