@@ -16,6 +16,11 @@ pub fn ms(d: Duration) -> u64 {
     u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
 }
 
+/// What the tasks, the keys and the head of one call take besides its records.
+/// Counted with the request record, so that many small records cannot take far
+/// more memory than the budget; next to nothing of a very small budget.
+const CALL_COST: u64 = 3 * 1024;
+
 /// What the audit layer needs of one request, shared by its attempts: cloning
 /// a request clones the `Arc`, not the strings.
 pub struct RequestAudit {
@@ -95,10 +100,11 @@ impl RequestAudit {
             return curl.len() as u64;
         };
         let pending = &store.layer.pending;
-        let mut held = pending.reserve(request_size(req) as u64).await;
+        let cost = CALL_COST.min(pending.limit() / 64);
+        let mut held = pending.reserve(request_size(req) as u64 + cost).await;
         let chunks = request_to_curl_chunks(url, method, headers, req.body.as_ref(), cookies);
         let bytes = chunks.iter().map(|c| c.len() as u64).sum();
-        held.resize(bytes);
+        held.resize(bytes + cost);
         let write = store.clone();
         let mut turn = store.requests.turn();
         store.layer.spawn(async move {

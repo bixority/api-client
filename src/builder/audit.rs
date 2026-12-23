@@ -134,6 +134,10 @@ impl APIClientBuilder {
     /// one, or give the budget room for the bodies that are open together: up
     /// to [`Self::audit_body_limit`] each.
     ///
+    /// Each request record also counts about 3 KiB for the tasks and keys of its
+    /// call, so that many small records stay near the budget (less in a budget
+    /// below 200 KiB).
+    ///
     /// The budget counts body bytes, not the buffers they were read into. A
     /// chunk shares its read buffer with its neighbours, which is freed only
     /// when the last of them is, so the heap in use can exceed the budget by

@@ -203,8 +203,50 @@ async fn waiting_uploads_hold_no_copy(url: &str) {
     assert!(peak < 8 * MIB, "waiting uploads: heap peak {peak} bytes");
 }
 
+/// Answers every request of a connection with a 204.
+async fn serve_empty() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let url = format!("http://{}", listener.local_addr().expect("addr"));
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                while s.read(&mut buf).await.is_ok_and(|n| n > 0) {
+                    let answer = b"HTTP/1.1 204 No Content\r\n\r\n";
+                    if s.write_all(answer).await.is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    url
+}
+
+/// Small calls into a stuck store: they wait before what they hold, tasks and
+/// keys included, is many times the audit budget.
+async fn many_small_calls_stay_near_the_budget() {
+    let client = APIClient::new(serve_empty().await)
+        .with_auditor(Arc::new(Stuck))
+        .audit_pending_bytes(MIB as u64)
+        .build()
+        .expect("client");
+    let base = ALLOC.current_usage();
+    let calls = futures::stream::iter(0..10_000).for_each_concurrent(8, |_| async {
+        let call = client.get("/none").audit(AuditConfig::new("heap"));
+        call.send().await.expect("send");
+    });
+    let stuck = tokio::time::timeout(std::time::Duration::from_secs(2), calls)
+        .await
+        .is_err();
+    let held = ALLOC.current_usage().saturating_sub(base);
+    assert!(stuck, "no call waited: {held} bytes held");
+    assert!(held < 4 * MIB, "{held} bytes held by small calls");
+}
+
 #[tokio::test]
 async fn the_audit_path_does_not_hold_a_large_body() {
+    many_small_calls_stay_near_the_budget().await;
     small_records_do_not_hold_read_buffers().await;
     let url = serve().await;
     waiting_uploads_hold_no_copy(&url).await;
