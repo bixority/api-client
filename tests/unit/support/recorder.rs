@@ -12,7 +12,7 @@ use futures::{FutureExt, StreamExt};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, Semaphore};
 
 /// A stored record, in the order the writes finished.
 #[derive(Clone)]
@@ -42,8 +42,8 @@ pub struct Recorder {
     pub delay: Duration,
     /// Added to the first write whose path ends with `_response.txt`.
     pub first_response_delay: Duration,
-    /// A response write waits for this before it is stored.
-    pub response_gate: Option<Arc<Notify>>,
+    /// Nothing is stored before the test calls [`Recorder::open`].
+    pub blocked: Option<Semaphore>,
     /// `write_audit_stream` waits for this before it takes a piece.
     pub gate: Option<Arc<Notify>>,
     /// Slept before each piece of a stream is taken.
@@ -73,6 +73,26 @@ impl Recorder {
             streams: true,
             keep: true,
             ..Self::default()
+        }
+    }
+
+    /// A recorder that stores nothing until [`Self::open`].
+    pub fn blocked() -> Self {
+        Self {
+            blocked: Some(Semaphore::new(0)),
+            ..Self::default()
+        }
+    }
+
+    /// Let every write of a blocked recorder go on, from now on.
+    pub fn open(&self) {
+        self.blocked.as_ref().expect("a blocked recorder").close();
+    }
+
+    async fn until_open(&self) {
+        if let Some(blocked) = &self.blocked {
+            // It has no permits: it only ever ends with the `Err` of `close`.
+            let _ = blocked.acquire().await;
         }
     }
 
@@ -158,13 +178,11 @@ impl Auditor for Handle {
         async move {
             let now = rec.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
             rec.max_in_flight.fetch_max(now, Ordering::SeqCst);
+            rec.until_open().await;
             if is_request {
                 sleep(rec.request_delay).await;
             } else {
                 rec.response_started.store(true, Ordering::SeqCst);
-                if let Some(gate) = &rec.response_gate {
-                    gate.notified().await;
-                }
             }
             if slow {
                 sleep(rec.first_response_delay).await;
@@ -195,6 +213,7 @@ impl Auditor for Handle {
         let rec = self.0.clone();
         let path = path.to_owned();
         async move {
+            rec.until_open().await;
             if let Some(gate) = &rec.gate {
                 gate.notified().await;
             }

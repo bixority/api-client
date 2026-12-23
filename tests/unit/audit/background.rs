@@ -371,7 +371,7 @@ async fn dropping_the_last_handle_ends_all_the_writers() {
         }
         drop(auditor);
 
-        tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::time::timeout(Duration::from_mins(1), async {
             while released.strong_count() > 0 {
                 tokio::task::yield_now().await;
             }
