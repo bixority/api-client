@@ -41,13 +41,13 @@ For the audit log in S3/Garage object storage, enable the `audit` feature. `obje
 ```toml
 [dependencies]
 api-client = { version = "0.6", registry = "bixority-codeberg", features = ["audit"] }
-object-storage-client = { version = "0.5", registry = "bixority-codeberg", default-features = false, features = ["s3"] }
+object-storage-client = { version = "0.6", registry = "bixority-codeberg", default-features = false, features = ["s3"] }
 ```
 
 With `audit`, `api-client` links only the S3 backend of `object-storage-client` (no CLI, encryption, GCS, Azure or HTTP
-backends), so the audit path must be an `s3://` or a `file://` URL, or the absolute path of a directory. For AWS
-profiles that use SSO or `credential_process`, enable `audit-aws-profile` instead. If your own code needs other
-backends, enable them on your own `object-storage-client` dependency; Cargo unifies the features.
+backends), so the audit path must be an `s3://` or a `file://` URL, or the absolute path of a directory. For named AWS
+profiles (`with_s3_profile`), enable `audit-aws-profile` instead. If your own code needs other backends, enable them on
+your own `object-storage-client` dependency; Cargo unifies the features.
 
 ### Cargo features
 
@@ -59,7 +59,7 @@ backends, enable them on your own `object-storage-client` dependency; Cargo unif
 | `deflate`           | yes     | Decompress `deflate` responses.                                                          |
 | `audit-core`        | no      | The audit layer, the `Auditor` trait and `AuditConfig`; no storage backend is linked.    |
 | `audit`             | no      | `audit-core` plus `ObjectStorageAuditor` (S3 and local files).                           |
-| `audit-aws-profile` | no      | `audit`, plus AWS profiles that use SSO or `credential_process`.                         |
+| `audit-aws-profile` | no      | `audit`, plus named AWS profiles (static keys, SSO, `credential_process`).               |
 
 Compressed responses are decoded transparently and carry no `Content-Length`. To turn decompression off, use
 `default-features = false`.
@@ -123,10 +123,13 @@ use api_client::{APIClient, AuditConfig, ObjectStorageAuditor};
 use object_storage_client::ObjectStorageClient;
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let auditor = ObjectStorageAuditor::new(ObjectStorageClient::new());
+    // Without the window a store outage of a few seconds loses audit records.
+    let storage = ObjectStorageClient::new().with_retry_window(Duration::from_secs(180));
+    let auditor = ObjectStorageAuditor::new(storage);
     let client = APIClient::new("https://httpbin.org")
         .timeout_secs(10)
         .max_concurrent(Some(10))

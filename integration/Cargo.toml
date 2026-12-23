@@ -12,7 +12,7 @@ publish = false
 api-client = { path = "..", features = ["audit"] }
 chrono = { version = "0.4", default-features = false, features = ["now"] }
 # `azure`: one test writes the audit log to `az://`, a backend that `audit` does not link.
-object-storage-client = { version = "0.5.4", registry = "bixority-codeberg", default-features = false, features = ["azure"] }
+object-storage-client = { version = "0.6.1", registry = "bixority-codeberg", default-features = false, features = ["azure"] }
 reqwest = { version = "0.13", default-features = false }
 testcontainers = { version = "0.29", default-features = false, features = ["aws-lc-rs"] }
 tokio = { version = "1.55", features = ["macros", "rt-multi-thread", "net", "io-util", "time"] }

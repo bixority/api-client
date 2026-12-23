@@ -17,7 +17,9 @@ const JOIN_BELOW: usize = 64 * 1024;
 /// `object-storage-client`) sealed.
 ///
 /// The client of `object-storage-client` repeats a write that fails, for a few
-/// seconds in all. After that the record is lost and a warning is logged.
+/// seconds in all. After that the record is lost and a warning is logged. For
+/// records that must outlive an outage of the store, give it a client made with
+/// `with_retry_window`; the records wait in the audit memory meanwhile.
 #[derive(Clone)]
 pub struct ObjectStorageAuditor<C: Codec = Plain> {
     client: Client<C>,

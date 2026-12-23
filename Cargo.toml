@@ -16,7 +16,7 @@ bytes = "1.12"
 chrono = { version = "0.4", default-features = false, features = ["alloc", "now"], optional = true }
 futures = { version = "0.3", default-features = false, features = ["std"] }
 http = "1.6"
-object-storage-client = { version = "0.5.4", registry = "bixority-codeberg", default-features = false, features = ["s3"], optional = true }
+object-storage-client = { version = "0.6.1", registry = "bixority-codeberg", default-features = false, features = ["s3"], optional = true }
 percent-encoding = { version = "2.3", optional = true }
 reqwest = { version = "0.13", features = ["json", "cookies", "rustls", "stream", "http2"], default-features = false }
 serde = "1.0"
@@ -29,7 +29,7 @@ uuid = { version = "1.29", features = ["v4"], optional = true }
 
 [dev-dependencies]
 # `encryption`: one test stores records through an encrypting client.
-object-storage-client = { version = "0.5.4", registry = "bixority-codeberg", default-features = false, features = ["encryption"] }
+object-storage-client = { version = "0.6.1", registry = "bixority-codeberg", default-features = false, features = ["encryption"] }
 # Without `ring`: the TLS stack here is aws-lc-rs.
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "crypto"] }
 rustls = "0.23"
@@ -50,10 +50,10 @@ zstd = ["reqwest/zstd"]
 deflate = ["reqwest/deflate"]
 # The audit layer, the `Auditor` trait and the audit types, without any storage backend.
 audit-core = ["dep:chrono", "dep:percent-encoding", "dep:uuid"]
-# `audit-core` plus `ObjectStorageAuditor`. It writes to S3 (`s3://`) only; the CLI,
+# `audit-core` plus `ObjectStorageAuditor`, for `s3://` and `file://`; the CLI,
 # encryption and the GCS, Azure and HTTP backends of object-storage-client are not linked.
 audit = ["audit-core", "dep:object-storage-client"]
-# Also support AWS profiles that use SSO or `credential_process` for the audit store.
+# Also support named AWS profiles (static keys, SSO, `credential_process`) for the audit store.
 audit-aws-profile = ["audit", "object-storage-client/aws-profile"]
 
 [[example]]

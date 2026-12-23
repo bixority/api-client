@@ -1,9 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.6.0
 
 ### Breaking changes
 
+- `object-storage-client` 0.6 is required: `ObjectStorageAuditor::new` takes a client of that version. A named AWS
+  profile (`with_s3_profile`) needs the feature `audit-aws-profile`, also one with static keys. Without it the AWS SDK is
+  no longer linked.
 - `APIClient::request`, `APIClient::request_json` (deprecated since 0.2.0) and `AuditConfig::path` (since 0.3.0) are
   gone: use `APIClient::req` and the request builder, and `AuditConfig::with_path`.
 - `HttpResponse::header` and `Headers::get` borrow: they return `Option<&str>`, not `Option<String>`.
@@ -12,7 +15,8 @@
   `write_audit_owned` are gone: `chunks.concat()` gives the record in one piece. The futures of the trait may borrow the
   auditor and the path.
 - `BackgroundAuditor` and `BackgroundOptions` are gone. The client writes the records in the background itself since
-  0.3.0; pass the inner auditor to `with_auditor`, and call `APIClient::flush_audit` before a shutdown.
+  0.3.0; pass the inner auditor to `with_auditor`, and call `APIClient::flush_audit` before a shutdown. Its limit of
+  30 s per write is gone too: an auditor that can hang needs a time limit of its own.
 - An audit root path that starts with `/` keeps it, so the records of `ObjectStorageAuditor` land in that directory. They
   landed below the current directory. A key given to another auditor now starts with `/` too.
 - `AuditMetadata`, `HttpRequest` and the module `audit::utils` are no longer public. The functions of that module are
