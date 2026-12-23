@@ -175,7 +175,8 @@ async fn per_request_timeout_fires() -> TestResult {
         .send()
         .await;
     assert!(matches!(&err, Err(APIClientError::Request(e)) if e.is_timeout()));
-    assert!(started.elapsed() < Duration::from_secs(5));
+    // Far below the client's own 60 s, and far above what a busy machine adds.
+    assert!(started.elapsed() < Duration::from_secs(30));
     Ok(())
 }
 

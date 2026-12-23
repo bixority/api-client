@@ -165,6 +165,21 @@ async fn a_failed_call_still_gets_its_request_record() {
     assert_eq!(id(&request[0].0), id(&error[0].0));
 }
 
+/// Within one second only the request id tells the keys of equal calls apart.
+#[tokio::test]
+async fn equal_calls_get_keys_of_their_own() {
+    let server = serve(|_, _| ok("hello")).await;
+    let rec = Arc::new(Recorder::default());
+    let client = client(&server.url, &rec).built();
+    for _ in 0..20 {
+        call(&client, AuditConfig::new("t")).await;
+    }
+    settle(&client).await;
+    let paths: std::collections::HashSet<String> =
+        rec.stored("").into_iter().map(|(path, _)| path).collect();
+    assert_eq!(paths.len(), 40);
+}
+
 #[tokio::test]
 async fn a_call_audited_without_a_name_stores_nothing() {
     let server = serve(|_, _| ok("hello")).await;
