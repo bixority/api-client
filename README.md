@@ -305,7 +305,7 @@ use futures::StreamExt;
 async fn download(client: &APIClient) -> Result<(), Box<dyn std::error::Error>> {
     let audit = AuditConfig::new("large-download").mute_response();
     let response = client.get("/stream").audit(audit).send().await?;
-    let mut stream = response.bytes_stream()?;
+    let mut stream = response.bytes_stream();
     while let Some(chunk) = stream.next().await {
         println!("Received chunk: {} bytes", chunk?.len());
     }

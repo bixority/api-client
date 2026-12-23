@@ -2,41 +2,34 @@ use crate::types::{APIClientError, StatusCode};
 use bytes::Bytes;
 use futures::{Stream, StreamExt};
 use serde::de::DeserializeOwned;
+use std::task::Poll;
 use tokio::sync::OwnedSemaphorePermit;
 
 /// Response wrapper that keeps `reqwest` an implementation detail.
 pub struct HttpResponse {
-    status: StatusCode,
     inner: reqwest::Response,
     /// The concurrency permit, when it is held until the body ends.
     permit: Option<OwnedSemaphorePermit>,
 }
 
 impl HttpResponse {
-    pub(crate) fn from_reqwest(
+    pub(crate) const fn from_reqwest(
         inner: reqwest::Response,
         permit: Option<OwnedSemaphorePermit>,
     ) -> Self {
-        let status = StatusCode(inner.status().as_u16());
-        Self {
-            status,
-            inner,
-            permit,
-        }
+        Self { inner, permit }
     }
 
     #[must_use]
-    pub const fn status(&self) -> StatusCode {
-        self.status
+    pub fn status(&self) -> StatusCode {
+        StatusCode(self.inner.status().as_u16())
     }
 
-    /// Get a single header value as a string; `None` also when it is not
-    /// visible ASCII. [`Self::header_value`] borrows it, whatever it holds.
+    /// Borrow a single header value as text; `None` also when it is not visible
+    /// ASCII. [`Self::header_value`] borrows it whatever it holds.
     #[must_use]
-    pub fn header(&self, name: &str) -> Option<String> {
-        self.header_value(name)
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_owned)
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.header_value(name)?.to_str().ok()
     }
 
     /// Borrow a single header value without conversion or allocation.
@@ -178,21 +171,14 @@ impl HttpResponse {
     /// A permit held until the body ends (see
     /// [`APIClientBuilder::hold_permit_until_body_end`](crate::APIClientBuilder::hold_permit_until_body_end))
     /// is released when the stream yields `None`, or when it is dropped.
-    ///
-    /// # Errors
-    ///
-    /// None: the result is always `Ok`.
-    pub fn bytes_stream(
-        self,
-    ) -> Result<impl Stream<Item = reqwest::Result<Bytes>>, APIClientError> {
-        let Self { inner, permit, .. } = self;
-        // The permit moves into a stream that ends without items once the body
-        // stream is done; dropping the chain earlier drops it too.
-        // (`ready` keeps the stream `Unpin`.)
-        let release = futures::stream::once(std::future::ready(permit)).filter_map(|permit| {
-            drop(permit);
-            std::future::ready(None::<reqwest::Result<Bytes>>)
+    pub fn bytes_stream(self) -> impl Stream<Item = reqwest::Result<Bytes>> {
+        let Self { inner, mut permit } = self;
+        // Polled once the body stream is done: it gives the permit back and
+        // yields nothing. Dropping the chain earlier drops the permit too.
+        let release = futures::stream::poll_fn(move |_| {
+            drop(permit.take());
+            Poll::Ready(None)
         });
-        Ok(inner.bytes_stream().chain(release))
+        inner.bytes_stream().chain(release)
     }
 }

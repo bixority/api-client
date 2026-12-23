@@ -15,7 +15,7 @@ use std::time::Duration;
 /// and returns the number of pieces.
 async fn drain(client: &APIClient, cfg: AuditConfig, mut each: impl FnMut(&[u8])) -> usize {
     let resp = client.get("/big").audit(cfg).send().await.expect("send");
-    let mut stream = resp.bytes_stream().expect("stream");
+    let mut stream = resp.bytes_stream();
     let mut pieces = 0;
     while let Some(piece) = stream.next().await {
         each(&piece.expect("piece"));

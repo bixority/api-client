@@ -119,10 +119,7 @@ async fn a_body_read_halfway_does_not_keep_the_next_one_from_starting() {
     let url = raw_server(|s| send_pieces(s, 2, 100, Duration::ZERO, true)).await;
     let rec = Arc::new(Recorder::default());
     let client = client(&url, &rec).audit_body_limit(1000).built();
-    let mut halfway = audited_get(&client, "/1")
-        .await
-        .bytes_stream()
-        .expect("stream");
+    let mut halfway = audited_get(&client, "/1").await.bytes_stream();
     assert!(halfway.next().await.is_some());
 
     let next = tokio::time::timeout(Duration::from_secs(5), call(&client, AuditConfig::new("t")));
@@ -450,7 +447,7 @@ async fn a_body_kept_but_not_polled_while_it_waits_for_room_blocks_no_other_call
         .built();
 
     let resp = audited_get(&client, "/big").await;
-    let mut stream = resp.bytes_stream().expect("stream");
+    let mut stream = resp.bytes_stream();
     let mut got = 0;
     // Read until the body waits for room: the store is closed.
     while let Ok(piece) = tokio::time::timeout(Duration::from_millis(300), stream.next()).await {

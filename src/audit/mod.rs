@@ -2,6 +2,7 @@ mod auditor;
 mod background;
 mod body;
 mod budget;
+mod curl;
 mod layer;
 mod msg;
 #[cfg(feature = "audit")]
@@ -11,9 +12,8 @@ mod record;
 mod store;
 mod task;
 mod tracker;
-pub mod utils;
 
-pub use utils::{pretty_body, request_to_curl, request_to_curl_chunks, shell_quote};
+pub use curl::{pretty_body, request_to_curl, request_to_curl_chunks, shell_quote};
 
 pub use auditor::Auditor;
 pub use background::{BackgroundAuditor, BackgroundOptions};

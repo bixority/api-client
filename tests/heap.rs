@@ -165,8 +165,7 @@ async fn peak_of(client: &APIClient) -> usize {
         .send()
         .await
         .expect("send")
-        .bytes_stream()
-        .expect("stream");
+        .bytes_stream();
     let mut got = 0;
     while let Some(piece) = stream.next().await {
         got += piece.expect("piece").len();

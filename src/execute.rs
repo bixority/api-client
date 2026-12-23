@@ -90,10 +90,8 @@ impl APIClient {
                 match self.request_once(req.clone()).await {
                     Ok(response) if policy.status_retryable(response.status().as_u16()) => {
                         let reason = response.status().as_u16().to_string();
-                        let retry_after = response
-                            .header("retry-after")
-                            .as_deref()
-                            .and_then(parse_retry_after);
+                        let retry_after =
+                            response.header("retry-after").and_then(parse_retry_after);
                         #[cfg(feature = "audit-core")]
                         if drain {
                             self.drain_body(response).await;
@@ -129,9 +127,7 @@ impl APIClient {
     async fn drain_body(&self, response: HttpResponse) {
         use futures::StreamExt;
 
-        let Ok(mut body) = response.bytes_stream() else {
-            return;
-        };
+        let mut body = response.bytes_stream();
         while let Some(Ok(_)) = body.next().await {}
     }
 }

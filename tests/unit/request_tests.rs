@@ -318,7 +318,7 @@ async fn client_default_holds_the_permit_and_a_stream_releases_it_at_its_end() -
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(server.hits(), 1);
 
-    let mut stream = Box::pin(first.bytes_stream()?);
+    let mut stream = Box::pin(first.bytes_stream());
     let mut body = Vec::new();
     while let Some(chunk) = stream.next().await {
         body.extend_from_slice(&chunk?);

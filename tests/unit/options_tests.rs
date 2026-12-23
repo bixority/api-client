@@ -29,7 +29,7 @@ async fn redirect_none_returns_the_302_unchanged() -> TestResult {
         .build()?;
     let response = client.get("/").send().await?;
     assert_eq!(response.status().as_u16(), 302);
-    assert_eq!(response.header("location").as_deref(), Some("/final"));
+    assert_eq!(response.header("location"), Some("/final"));
     assert_eq!(server.hits(), 1);
     Ok(())
 }
@@ -188,7 +188,7 @@ async fn header_values_returns_every_set_cookie() -> TestResult {
         .collect();
     assert_eq!(values, ["a=1", "b=2"]);
     // The single-value accessor keeps the first value.
-    assert_eq!(response.header("set-cookie").as_deref(), Some("a=1"));
+    assert_eq!(response.header("set-cookie"), Some("a=1"));
     assert_eq!(response.headers().get_all("set-cookie").iter().count(), 2);
     assert_eq!(response.header_values("x-missing").count(), 0);
     Ok(())

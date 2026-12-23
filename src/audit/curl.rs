@@ -115,7 +115,7 @@ fn curl_head(
 
 /// Build a `curl` command string that reproduces the given request, with the
 /// credentials of `Authorization`, `Proxy-Authorization` and any sensitive
-/// header replaced by [`REDACTED`].
+/// header replaced by `<redacted>`.
 ///
 /// The command is written into a single pre-sized `String`; the body is
 /// quoted straight into it without intermediate copies.

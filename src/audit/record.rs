@@ -1,6 +1,6 @@
 //! How a response is rendered into audit records and the log.
 
-use super::utils::{REDACTED, is_credential, pretty_body};
+use super::curl::{REDACTED, is_credential, pretty_body};
 use reqwest::header::{HeaderName, HeaderValue, SET_COOKIE};
 use std::fmt;
 

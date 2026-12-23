@@ -70,10 +70,7 @@ impl Headers {
     }
 
     #[must_use]
-    pub fn get(&self, key: &str) -> Option<String> {
-        self.inner
-            .get(key)
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_owned)
+    pub fn get(&self, key: &str) -> Option<&str> {
+        self.inner.get(key)?.to_str().ok()
     }
 }

@@ -1,10 +1,10 @@
 //! What the audit layer knows of one request, and writing its records.
 
 use super::Auditor;
+use super::curl::{request_size, request_to_curl, request_to_curl_chunks};
 use super::layer::AuditLayer;
 use super::order::AttemptOrder;
 use super::record::LogPrefix;
-use super::utils::{request_size, request_to_curl, request_to_curl_chunks};
 use crate::types::{AuditConfig, HttpRequest, Method, new_key_stem};
 use bytes::Bytes;
 use std::sync::Arc;

@@ -122,7 +122,7 @@ async fn a_body_the_caller_drops_halfway_gets_only_a_partial_record() {
         let rec = Arc::new(Recorder::default());
         let client = client(&url, &rec).audit_body_limit(limit).built();
         let resp = audited_get(&client, "/big").await;
-        let mut stream = resp.bytes_stream().expect("stream");
+        let mut stream = resp.bytes_stream();
         let first = stream.next().await.expect("chunk").expect("ok");
         assert!(!first.is_empty());
         drop(stream);
@@ -144,7 +144,7 @@ async fn a_streamed_body_the_caller_drops_halfway_stores_nothing_under_response(
     let rec = Arc::new(Recorder::kept());
     let client = client(&url, &rec).audit_body_limit(500).built();
     let resp = audited_get(&client, "/big").await;
-    let mut stream = resp.bytes_stream().expect("stream");
+    let mut stream = resp.bytes_stream();
     let first = stream.next().await.expect("chunk").expect("ok");
     drop(stream);
 

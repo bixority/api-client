@@ -365,9 +365,8 @@ async fn one_call(client: &APIClient, sc: &Scenario) -> CallResult {
     let send = start.elapsed();
     let mut body_len = 0;
     let mut ok = false;
-    if let Ok(resp) = resp
-        && let Ok(mut stream) = resp.bytes_stream()
-    {
+    if let Ok(resp) = resp {
+        let mut stream = resp.bytes_stream();
         ok = true;
         while let Some(piece) = stream.next().await {
             if let Ok(b) = piece {

@@ -37,9 +37,7 @@ async fn test_http_response_methods() {
     let text = response_of(&b"a\xffb"[..]).text().await;
     assert_eq!(text.expect("text"), "a\u{FFFD}b");
 
-    let mut stream = response_of("data")
-        .bytes_stream()
-        .expect("Failed to get bytes stream");
+    let mut stream = response_of("data").bytes_stream();
     let bytes = stream
         .next()
         .await
@@ -93,25 +91,16 @@ fn test_headers_builder() {
         .content_type("application/json")
         .authorization_bearer("token123");
 
-    assert_eq!(headers.get("x-test"), Some("Value".to_string()));
-    assert_eq!(
-        headers.get("content-type"),
-        Some("application/json".to_string())
-    );
-    assert_eq!(
-        headers.get("authorization"),
-        Some("Bearer token123".to_string())
-    );
+    assert_eq!(headers.get("x-test"), Some("Value"));
+    assert_eq!(headers.get("content-type"), Some("application/json"));
+    assert_eq!(headers.get("authorization"), Some("Bearer token123"));
 }
 
 #[test]
 fn test_authorization_bearer_is_sensitive() {
     let headers = Headers::new().authorization_bearer("token123");
     assert!(!format!("{headers:?}").contains("token123"));
-    assert_eq!(
-        headers.get("authorization"),
-        Some("Bearer token123".to_string())
-    );
+    assert_eq!(headers.get("authorization"), Some("Bearer token123"));
     // A token that cannot be a header value sets nothing.
     assert_eq!(
         Headers::new()
