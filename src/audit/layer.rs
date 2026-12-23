@@ -188,10 +188,9 @@ impl AuditLayer {
                 error!("{} error response: {}", ctx.prefix(), text);
                 // The request record has no response record without this: the error record
                 // carries the request's id, so the two can be matched.
-                if let Some(store) = ctx.store.as_ref() {
+                if let Some(store) = ctx.store.take() {
                     let path = store.stored().meta.path(ctx.method, "response_error");
-                    let line = format!("{text}\n");
-                    store.write(&path, vec![Bytes::from(line)]).await;
+                    self.write_apart(store, path, format!("{text}\n"), "error");
                 }
                 return Err(err);
             }
@@ -214,6 +213,28 @@ impl AuditLayer {
             return Ok(ctx.head_only(resp));
         }
         ctx.collect(resp)
+    }
+}
+
+impl AuditLayer {
+    /// Write a small `record` of a response without a body in a task of its
+    /// own, after the records of the attempts before it. The caller does not
+    /// wait for it. It is not reserved in the budget: it holds a few lines.
+    fn write_apart(&self, store: Arc<Store>, path: String, record: String, outcome: &'static str) {
+        let guard = self.tracker.start();
+        let turn = store.stored().order.turn();
+        tokio::spawn(async move {
+            let _guard = guard;
+            turn.wait().await;
+            let took = store.write(&path, vec![Bytes::from(record)]).await;
+            debug!(
+                path = path.as_str(),
+                outcome,
+                response_bytes = 0u64,
+                response_record_ms = ms(took),
+                "audit"
+            );
+        });
     }
 }
 
@@ -242,28 +263,14 @@ impl Ctx<'_> {
         }
     }
 
-    /// No body: the empty record is written at once, by a task of its own.
+    /// No body: the empty record is written at once.
     fn empty(mut self, resp: reqwest::Response) -> Sent {
         self.timings.body = Some(BodyAudit::Collect);
         if let Some(store) = self.store.take() {
-            // Nothing is held in memory, so there is nothing to reserve. The
-            // record is the status line and headers, with an empty body.
+            // The record is the status line and headers, with an empty body.
             let path = store.stored().meta.path(self.method, "response");
             let record = head_block(resp.version(), resp.status(), resp.headers());
-            let guard = self.layer.tracker.start();
-            let turn = store.stored().order.turn();
-            tokio::spawn(async move {
-                let _guard = guard;
-                turn.wait().await;
-                let took = store.write(&path, vec![Bytes::from(record)]).await;
-                debug!(
-                    path = path.as_str(),
-                    outcome = "stored",
-                    response_bytes = 0u64,
-                    response_record_ms = ms(took),
-                    "audit"
-                );
-            });
+            self.layer.write_apart(store, path, record, "stored");
         } else {
             debug!(
                 "{} response: {}\n{}",

@@ -340,3 +340,69 @@ async fn a_muted_response_is_not_wrapped_and_is_not_stored() {
     assert_eq!(rec.stored("_response.txt").len(), 0);
     assert_eq!(rec.stored("_response_partial.txt").len(), 0);
 }
+
+/// A client that audits into a store that takes 400 ms per record, against a
+/// server that hangs up on every request.
+async fn failing_client() -> (Arc<Recorder>, APIClient) {
+    let url = raw_server(|s| async move { drop(s) }).await;
+    let rec = Arc::new(Recorder {
+        delay: Duration::from_millis(400),
+        ..Recorder::default()
+    });
+    let client = client(&url, &rec).retry(crate::RetryPolicy::none()).built();
+    (rec, client)
+}
+
+/// The record of a call that failed is written by a task of its own, like
+/// every other: a slow store does not hold up the error.
+#[tokio::test]
+async fn a_failed_call_does_not_wait_for_its_error_record() {
+    let (rec, client) = failing_client().await;
+    let started = Instant::now();
+    let sent = client.get("/x").audit(AuditConfig::new("t")).send().await;
+    let took = started.elapsed();
+    assert!(sent.is_err());
+    assert!(
+        took < Duration::from_millis(300),
+        "the failed call waited {took:?} for the store"
+    );
+    settle(&client).await;
+    assert_eq!(rec.stored("_response_error.txt").len(), 1);
+}
+
+#[tokio::test]
+async fn the_error_record_of_a_call_that_is_given_up_is_not_lost() {
+    let (rec, client) = failing_client().await;
+    let call = client.get("/y").audit(AuditConfig::new("t")).send();
+    // Long after the server hung up, long before the store has the record.
+    let _ = tokio::time::timeout(Duration::from_millis(200), call).await;
+    settle(&client).await;
+    assert_eq!(rec.stored("_response_error.txt").len(), 1);
+}
+
+#[tokio::test]
+async fn an_auditor_that_panics_on_the_error_record_does_not_panic_the_caller() {
+    struct Panics;
+    impl Auditor for Panics {
+        fn write_audit_data(
+            &self,
+            path: &str,
+            _data: &[u8],
+        ) -> BoxFuture<'static, Result<(), APIClientError>> {
+            assert!(
+                !path.ends_with("_response_error.txt"),
+                "the store is broken"
+            );
+            async { Ok(()) }.boxed()
+        }
+    }
+
+    let url = raw_server(|s| async move { drop(s) }).await;
+    let client = APIClient::new(&url)
+        .with_auditor(Arc::new(Panics))
+        .retry(crate::RetryPolicy::none())
+        .built();
+    let sent = client.get("/x").audit(AuditConfig::new("t")).send().await;
+    assert!(matches!(sent, Err(APIClientError::Request(_))));
+    settle(&client).await;
+}
